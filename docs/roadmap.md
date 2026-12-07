@@ -10,29 +10,41 @@ A comprehensive development roadmap organized by phases. This serves as the proj
 
 ---
 
-## Phase 1: Engine Core (IN PROGRESS — v0.2.0) 🚧
+## Phase 1: Engine Core (IN PROGRESS — v0.2.x) 🚧
 
-<!--Status: Core analysis pipeline delivered and verified across real-world embedded firmware dumps.-->
+Status: the core analysis pipeline works end to end on real firmware (Netgear R7000, OpenWrt-based IoTGoat, a Tenda router flash dump). The items below the line are follow-ups to the delivered pipeline.
 
 - [x] Shannon entropy analysis
-- [x] Magic signature scanning (22 builtin signatures)
+- [x] Magic signature scanning (23 builtin signatures, header-validated so noise is not reported)
 - [x] GZIP + LZMA/XZ extraction
-- [x] ELF binary security assessment (NX, PIE, RELRO)
-- [x] Hardcoded secret detection (17 patterns)
+- [x] ELF binary security assessment (NX, PIE, RELRO; reported per file kind, `DT_BIND_NOW` for full RELRO)
+- [x] Hardcoded secret detection (17 patterns, table-driven, with false-positive validation)
 - [x] String extraction
 - [x] SHA-256 + FNV-1a hashing
 - [x] JSON + human-readable reports
-- [x] Unit tests (11/11 passing)
-- [x] Expanded signature database (6 → 22 patterns)
+- [x] Unit tests (37/37 passing, including real filesystem images)
+- [x] Expanded signature database (6 → 23 patterns)
 - [x] Expanded secrets scanner (2 → 17 patterns, table-driven)
 - [x] Entropy visualization data (sliding window + sparkline)
-- [x] SBOM generation (15 component families)
-- [x] CVE correlation (40 known IoT CVEs)
+- [x] SBOM generation (15 component families, plus the OpenWrt package database)
+- [x] CVE correlation (68 CVEs in 101 per-branch version rows, with introduced/fixed ranges and `requires:` conditions)
 - [x] SquashFS extraction (via unsquashfs)
 - [x] CLI subcommand architecture (scan/test/extract/info/version/help)
-- [ ] Recursive extraction — extract filesystems, then scan contents
-- [ ] JFFS2/UBIFS/CramFS filesystem extraction
-- [ ] Bzip2/Zstandard/LZ4 extraction support
+- [x] Recursive extraction — extract filesystems, then scan contents (`-r`; depth, size and byte limits)
+- [x] JFFS2 (native reader), CramFS and UBI/UBIFS filesystem extraction
+- [x] Bzip2/Zstandard/LZ4 extraction support (optional libraries)
+- [x] Image header verification — Netgear CHK, Broadcom TRX and U-Boot uImage with checksum checks and partition offsets
+- [x] Binary review — import-based rating of bind-shell shapes and network services that run shell commands
+- [x] Hardened extraction — no shell for external tools, symlinks never followed, JFFS2 path-traversal protection, decompression and tree-scan limits
+- [x] GitHub Actions CI (build and `ctest` on push and pull request)
+
+Open follow-ups for Phase 1:
+
+- [ ] Report files: write complete text and JSON reports to disk, not just the terminal
+- [ ] Stable JSON schema, with all strings escaped (currently a description containing a double quote makes `-j` output invalid)
+- [ ] Report why a detected container could not be unpacked (missing tool, unsupported compression) instead of skipping it silently
+- [ ] Credential classification (hash vs plaintext vs placeholder vs default), severity separate from confidence, and de-duplication of identical values across files
+- [ ] Vulnerability data as a versioned data file with vendor/product identity, instead of a C table
 
 ---
 
@@ -40,12 +52,12 @@ A comprehensive development roadmap organized by phases. This serves as the proj
 
 Focus: Deep static binary inspection, attack surface mapping, and heuristic vulnerability detection.
 
-- [ ] **Binary hardening audit** — deeper ELF analysis: ASLR, stack canaries, FORTIFY_SOURCE, non-exec stack, RPATH/RUNPATH issues
+- [ ] **Binary hardening audit** — *partial:* NX, PIE and RELRO (partial/full) are reported per file kind. Still open: stack canaries, FORTIFY_SOURCE, ASLR-related checks, RPATH/RUNPATH issues
 - [ ] **Crypto detection** — find hardcoded crypto constants (AES S-boxes, DES permutation tables, RSA key material)
-- [ ] **Command injection vectors** — detect calls to `system()`, `popen()`, `exec*` in disassembled code
-- [ ] **Filesystem analysis** — parse extracted SquashFS/JFFS2/UBIFS and analyze file permissions, SUID binaries, world-writable files
-- [ ] **Network service detection** — identify listening ports/services from config files
-- [ ] **Bootloader analysis** — U-Boot environment parsing, boot command chain analysis
+- [ ] **Command injection vectors** — *partial:* executables that import `system()`/`popen()`/`exec*` and listen on the network are flagged from their imports. Still open: call-site analysis in disassembled code
+- [ ] **Filesystem analysis** — *partial:* extracted SquashFS/CramFS/JFFS2/UBIFS trees are scanned file by file. Still open: file permissions, SUID binaries, world-writable files
+- [ ] **Network service detection** — *partial:* binaries that listen for connections are identified from their imports. Still open: listening ports and services from config files
+- [ ] **Bootloader analysis** — U-Boot environment parsing, boot command chain analysis (U-Boot image headers are already parsed)
 - [ ] **Custom signature rules** — YARA-like rule engine for user-defined patterns
 - [ ] **Plugin system** — loadable `.so` modules for custom analyzers
 
@@ -73,7 +85,7 @@ Focus: Scalable backend, distributed workers, multi-tenant database, and web das
 - [ ] **Docker deployment** — docker-compose for full stack
 - [ ] **Web dashboard** — React/Vue frontend for results visualization
 - [ ] **Team features** — multi-user, projects, sharing, notifications
-- [ ] **CI/CD pipeline** — GitHub Actions for automated testing and releases
+- [ ] **CI/CD pipeline** — *partial:* build and test run on GitHub Actions. Still open: release automation and packaging
 
 ---
 
