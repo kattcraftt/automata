@@ -15,3 +15,11 @@ dist/
 .vscode/
 *.swp
 *.swo
+
+# Local vulnerability mirrors and SQLite sidecar files
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+build-*/
