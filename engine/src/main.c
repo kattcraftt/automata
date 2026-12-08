@@ -22,7 +22,7 @@ static void print_banner(void) {
 static void print_usage(const char *prog) {
     printf("Usage: %s <subcommand> [options] [arguments]\n\n", prog);
     printf("Subcommands:\n");
-    printf("  scan <file> [-j] [-e] [-r] [-v] [-o DIR]   Full analysis\n");
+    printf("  scan <file> [-j] [-e] [-r] [-v] [-q] [-o DIR] [--report-dir DIR]   Full analysis\n");
     printf("  test                                       Run self-tests\n");
     printf("  extract <file> [-o DIR] [-r]               Extract only\n");
     printf("  info <file>                                Quick file info\n");
@@ -34,22 +34,15 @@ static void print_usage(const char *prog) {
     printf("  -r          Recursive: also unpack archives found inside extracted files (implies -e)\n");
     printf("  -v          Verbose output\n");
     printf("  -o DIR      Output directory (default: <file>.extracted/)\n");
+    printf("  -q          Quiet: do not print the report to the terminal (use with the options below)\n");
+    printf("  --report-dir DIR   Write DIR/<file>.report.txt and DIR/<file>.report.json (complete, nothing folded)\n");
+    printf("  --txt FILE         Write the complete text report to FILE\n");
+    printf("  --json-out FILE    Write the JSON report to FILE\n");
+    printf("Environment:\n");
+    printf("  AUTOMATA_CVE_DB  Local SQLite OSV mirror (default: ~/.local/share/automata/vulnerabilities.db)\n");
+    printf("Update mirror: python3 tools/sync_osv_mirror.py\n");
 }
 
-static void print_entropy_sparkline(const entropy_map_t *map) {
-    if (!map || map->count == 0 || !map->values) return;
-    static const char *sparks[] = {" ", " ", "▂", "▃", "▄", "▅", "▆", "▇", "█"};
-    printf("Entropy Sparkline: ");
-    size_t step = (map->count > 64) ? (map->count / 64) : 1;
-    for (size_t i = 0; i < map->count; i += step) {
-        double v = map->values[i];
-        int idx = (int)((v / 8.0) * 8.0);
-        if (idx < 0) idx = 0;
-        if (idx > 8) idx = 8;
-        printf("%s", sparks[idx]);
-    }
-    printf("\n");
-}
 
 static int cmd_scan(int argc, char **argv) {
     int json_mode = 0;
@@ -58,6 +51,8 @@ static int cmd_scan(int argc, char **argv) {
     int verbose = 0;
     const char *outdir = NULL;
     const char *input_file = NULL;
+    const char *report_dir = NULL, *txt_path = NULL, *json_path = NULL;
+    int quiet = 0;
 
     /* ── Parse CLI arguments ── */
     for (int i = 1; i < argc; i++) {
@@ -71,6 +66,14 @@ static int cmd_scan(int argc, char **argv) {
             verbose = 1;
         } else if (strcmp(argv[i], "-o") == 0 && i + 1 < argc) {
             outdir = argv[++i];
+        } else if (strcmp(argv[i], "-q") == 0) {
+            quiet = 1;
+        } else if (strcmp(argv[i], "--report-dir") == 0 && i + 1 < argc) {
+            report_dir = argv[++i];
+        } else if (strcmp(argv[i], "--txt") == 0 && i + 1 < argc) {
+            txt_path = argv[++i];
+        } else if (strcmp(argv[i], "--json-out") == 0 && i + 1 < argc) {
+            json_path = argv[++i];
         } else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
             print_usage(argv[0]);
             return 0;
@@ -90,7 +93,7 @@ static int cmd_scan(int argc, char **argv) {
     }
     if (recursive_mode) extract_mode = 1;
 
-    if (!json_mode) {
+    if (!json_mode && !quiet) {
         print_banner();
     }
 
@@ -148,15 +151,19 @@ static int cmd_scan(int argc, char **argv) {
     /* ── Extraction (if -e) ── */
     extract_result_t extractions[256];
     size_t num_extractions = 0;
+    extract_note_t notes[32];
+    size_t num_notes = 0;
     if (extract_mode) {
         char default_outdir[512];
         if (!outdir) {
             snprintf(default_outdir, sizeof(default_outdir), "%s.extracted", input_file);
             outdir = default_outdir;
         }
-        extract_all(mf.data, mf.size, outdir, extractions, 256, &num_extractions);
+        extract_all_ex(mf.data, mf.size, outdir, extractions, 256, &num_extractions, notes, 32, &num_notes);
         res.extractions = extractions;
         res.num_extractions = num_extractions;
+        res.notes = notes;
+        res.num_notes = num_notes;
 
         if (verbose) {
             fprintf(stderr, "[*] Extracted %zu regions to %s\n", num_extractions, outdir);
@@ -190,20 +197,14 @@ static int cmd_scan(int argc, char **argv) {
     }
     res.elfs = elfs;
     res.num_elfs = num_elfs;
-
-    if (verbose) {
-        fprintf(stderr, "[*] Found %zu ELF binaries in the raw image\n", num_elfs);
-    }
+    const size_t raw_elfs = num_elfs;
 
     /* ── Secrets scan ── */
     size_t num_secrets = 0;
     secrets_scan(mf.data, mf.size, secrets, RAW_MAX_SECRETS, &num_secrets);
     res.secrets = secrets;
     res.num_secrets = num_secrets;
-
-    if (verbose) {
-        fprintf(stderr, "[*] Found %zu potential secrets in the raw image\n", num_secrets);
-    }
+    const size_t raw_secrets = num_secrets;
 
     /* ── String extraction (count only) ── */
     res.num_strings = string_count(mf.data, mf.size, 4);
@@ -238,8 +239,8 @@ static int cmd_scan(int argc, char **argv) {
         res.tree_truncated = tr.truncated;
 
         if (verbose) {
-            fprintf(stderr, "[*] Scanned %zu extracted files (%zu nested archives): %zu ELFs, %zu secrets, %zu components in total\n",
-                    tr.files_scanned, tr.nested_extractions, tr.num_elfs, tr.num_secrets, tr.num_components);
+            fprintf(stderr, "[*] Extracted trees: %zu files scanned (%zu nested archives unpacked) -> +%zu ELFs, +%zu secrets\n",
+                    tr.files_scanned, tr.nested_extractions, tr.num_elfs - raw_elfs, tr.num_secrets - raw_secrets);
         }
     }
 
@@ -259,41 +260,53 @@ static int cmd_scan(int argc, char **argv) {
     if (hdrs) fwhdr_analyze(mf.data, mf.size, hdrs, 32, &num_hdrs);
     res.headers = hdrs;
     res.num_headers = num_hdrs;
-    if (verbose) fprintf(stderr, "[*] Found %zu image headers\n", num_hdrs);
 
     res.components = components;
     res.num_components = num_components;
     res.cves = cves;
     res.num_cves = num_cves;
+    res.entropy_values = emap.values;
+    res.entropy_count = emap.count;
+    res.entropy_window = win;
+    res.engine_version = AUTOMATA_VERSION;
+    res.dataset_version = cve_dataset_version();
+    res.dataset_records = cve_dataset_size();
+
+    if (verbose) {
+        fprintf(stderr, "[*] Raw image: %zu ELF binaries, %zu secrets, %zu image headers\n", raw_elfs, raw_secrets, num_hdrs);
+        fprintf(stderr, "[*] Totals: %zu ELFs, %zu secret matches, %zu components, %zu CVE version-range candidates, %zu extractions (%zu not unpacked)\n",
+                num_elfs, num_secrets, num_components, num_cves, num_extractions, num_notes);
+    }
 
     /* ── Output ── */
-    if (json_mode) {
-        report_json(&res, NULL);
-    } else {
-        report_human(&res, NULL);
-        print_entropy_sparkline(&emap);
+    if (!quiet) {
+        if (json_mode) report_json(&res, NULL);
+        else report_human(&res, NULL);
+    }
 
-        printf("\n--- Components (SBOM) ---\n");
-        if (num_components == 0) {
-            printf("  None detected\n");
+    /* Report files always carry the complete detail (nothing folded), whatever the terminal shows. */
+    char dir_txt[1100], dir_json[1100];
+    if (report_dir) {
+        const char *base = strrchr(input_file, '/');
+        base = base ? base + 1 : input_file;
+        if (mkdirp(report_dir) != 0) {
+            fprintf(stderr, "Error: cannot create report directory %s\n", report_dir);
         } else {
-            for (size_t i = 0; i < num_components; i++) {
-                printf("  %-20s %s (%s)", components[i].name, components[i].version, components[i].source);
-                if (components[i].location[0]) { printf(" in "); report_print_safe(stdout, components[i].location); }
-                printf("\n");
-            }
+            snprintf(dir_txt, sizeof(dir_txt), "%s/%s.report.txt", report_dir, base);
+            snprintf(dir_json, sizeof(dir_json), "%s/%s.report.json", report_dir, base);
+            if (!txt_path) txt_path = dir_txt;
+            if (!json_path) json_path = dir_json;
         }
-
-        printf("\n--- CVE Matches ---\n");
-        if (num_cves == 0) {
-            printf("  None detected\n");
-        } else {
-            for (size_t i = 0; i < num_cves; i++) {
-                printf("  [%s] %-16s %-12s: %s\n",
-                       cves[i].severity, cves[i].cve_id, cves[i].component, cves[i].description);
-                if (cves[i].condition[0]) printf("      requires: %s\n", cves[i].condition);
-            }
-        }
+    }
+    if (txt_path) {
+        analysis_result_t full = res;
+        full.show_all_findings = 1;
+        report_human(&full, txt_path);
+        fprintf(stderr, "[*] Wrote text report: %s\n", txt_path);
+    }
+    if (json_path) {
+        report_json(&res, json_path);
+        fprintf(stderr, "[*] Wrote JSON report: %s\n", json_path);
     }
 
     entropy_map_free(&emap);

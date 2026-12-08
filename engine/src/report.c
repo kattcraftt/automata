@@ -1,5 +1,6 @@
 /* automata - firmware analysis engine. MIT License, Copyright (c) 2026 Josh Harnet Ravago */
 #include <stdio.h>
+#include <ctype.h>
 #include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
@@ -32,127 +33,6 @@ void report_json_string(FILE *f, const char *s) {
         }
     }
     fputc('"', f);
-}
-
-void report_json(const analysis_result_t *result, const char *out_path) {
-    FILE *f = stdout;
-    if (out_path) {
-        f = fopen(out_path, "w");
-        if (!f) return;
-    }
-
-    fprintf(f, "{\n");
-    fprintf(f, "  \"filename\": ");
-    report_json_string(f, result->filename);
-    fprintf(f, ",\n");
-    fprintf(f, "  \"file_size\": %zu,\n", result->file_size);
-    fprintf(f, "  \"analysis_time_secs\": %f,\n", result->analysis_time_secs);
-    fprintf(f, "  \"overall_entropy\": %f,\n", result->overall_entropy);
-    fprintf(f, "  \"num_strings\": %zu,\n", result->num_strings);
-    
-    fprintf(f, "  \"sha256\": \"");
-    for (size_t i = 0; i < 32; i++) {
-        fprintf(f, "%02x", result->sha256[i]);
-    }
-    fprintf(f, "\",\n");
-
-    fprintf(f, "  \"findings\": [\n");
-    for (size_t i = 0; i < result->num_findings; i++) {
-        fprintf(f, "    { \"offset\": %zu, \"label\": \"%s\", \"confidence\": %f, \"length\": %zu }%s\n",
-                result->findings[i].offset, result->findings[i].label, result->findings[i].confidence, result->findings[i].length,
-                (i + 1 < result->num_findings) ? "," : "");
-    }
-    fprintf(f, "  ],\n");
-
-    fprintf(f, "  \"extraction_ran\": %s,\n", result->extraction_ran ? "true" : "false");
-    fprintf(f, "  \"tree\": { \"files_scanned\": %zu, \"files_skipped\": %zu, \"nested_extractions\": %zu, \"truncated\": %s },\n",
-            result->tree_files_scanned, result->tree_files_skipped, result->nested_extractions,
-            result->tree_truncated ? "true" : "false");
-    fprintf(f, "  \"image_headers\": [\n");
-    for (size_t i = 0; i < result->num_headers; i++) {
-        const fwhdr_t *h = &result->headers[i];
-        fprintf(f, "    { \"offset\": %zu, \"format\": ", h->offset);
-        report_json_string(f, h->format);
-        fprintf(f, ", \"summary\": ");
-        report_json_string(f, h->summary);
-        fprintf(f, ", \"length\": %zu, \"integrity\": %d, \"checks\": ", h->length, h->integrity);
-        report_json_string(f, h->checks);
-        fprintf(f, ", \"partitions\": [");
-        for (size_t k = 0; k < h->num_parts; k++) {
-            fprintf(f, "%s{ \"name\": ", k ? ", " : "");
-            report_json_string(f, h->part_name[k]);
-            fprintf(f, ", \"offset\": %zu, \"length\": %zu }", h->part_offset[k], h->part_length[k]);
-        }
-        fprintf(f, "] }%s\n", (i + 1 < result->num_headers) ? "," : "");
-    }
-    fprintf(f, "  ],\n");
-    fprintf(f, "  \"extractions\": [\n");
-    for (size_t i = 0; i < result->num_extractions; i++) {
-        fprintf(f, "    { \"offset\": %zu, \"type\": \"%s\", \"path\": ", result->extractions[i].offset, result->extractions[i].type);
-        report_json_string(f, result->extractions[i].path);
-        fprintf(f, ", \"compressed\": %zu, \"decompressed\": %zu }%s\n",
-                result->extractions[i].compressed, result->extractions[i].decompressed,
-                (i + 1 < result->num_extractions) ? "," : "");
-    }
-    fprintf(f, "  ],\n");
-
-    fprintf(f, "  \"elfs\": [\n");
-    for (size_t i = 0; i < result->num_elfs; i++) {
-        fprintf(f, "    { \"path\": ");
-        report_json_string(f, result->elfs[i].path);
-        fprintf(f, ", \"ei_class\": %u, \"ei_data\": %u, \"arch\": \"%s\", \"is_pie\": %d, \"has_nx\": %d, \"has_relro\": %d, \"has_bind_now\": %d, \"is_stripped\": %d, \"kind\": \"%s\", \"pie\": \"%s\", \"nx\": \"%s\", \"relro\": \"%s\", \"caps\": %u, \"risk\": \"%s\", \"risk_note\": ",
-                result->elfs[i].ei_class, result->elfs[i].ei_data, elf_arch_string(result->elfs[i].e_machine),
-                result->elfs[i].is_pie, result->elfs[i].has_nx, result->elfs[i].has_relro, result->elfs[i].has_bind_now, result->elfs[i].is_stripped,
-                elf_kind_string(&result->elfs[i]), elf_pie_string(&result->elfs[i]), elf_nx_string(&result->elfs[i]), elf_relro_string(&result->elfs[i]),
-                result->elfs[i].caps, elf_risk_string(result->elfs[i].risk));
-        report_json_string(f, result->elfs[i].risk_note);
-        fprintf(f, " }%s\n", (i + 1 < result->num_elfs) ? "," : "");
-    }
-    fprintf(f, "  ],\n");
-
-    fprintf(f, "  \"secrets\": [\n");
-    for (size_t i = 0; i < result->num_secrets; i++) {
-        fprintf(f, "    { \"source\": ");
-        report_json_string(f, result->secrets[i].source);
-        fprintf(f, ", \"offset\": %zu, \"type\": \"%s\", \"description\": \"%s\", \"confidence\": %f }%s\n",
-                result->secrets[i].offset, secret_type_string(result->secrets[i].type), result->secrets[i].description, result->secrets[i].confidence,
-                (i + 1 < result->num_secrets) ? "," : "");
-    }
-    fprintf(f, "  ],\n");
-
-    fprintf(f, "  \"components\": [\n");
-    for (size_t i = 0; i < result->num_components; i++) {
-        fprintf(f, "    { \"name\": ");
-        report_json_string(f, result->components[i].name);
-        fprintf(f, ", \"version\": ");
-        report_json_string(f, result->components[i].version);
-        fprintf(f, ", \"source\": ");
-        report_json_string(f, result->components[i].source);
-        fprintf(f, ", \"location\": ");
-        report_json_string(f, result->components[i].location);
-        fprintf(f, " }%s\n", (i + 1 < result->num_components) ? "," : "");
-    }
-    fprintf(f, "  ],\n");
-
-    fprintf(f, "  \"cves\": [\n");
-    for (size_t i = 0; i < result->num_cves; i++) {
-        fprintf(f, "    { \"cve_id\": ");
-        report_json_string(f, result->cves[i].cve_id);
-        fprintf(f, ", \"severity\": ");
-        report_json_string(f, result->cves[i].severity);
-        fprintf(f, ", \"component\": ");
-        report_json_string(f, result->cves[i].component);
-        fprintf(f, ", \"description\": ");
-        report_json_string(f, result->cves[i].description);
-        fprintf(f, ", \"condition\": ");
-        report_json_string(f, result->cves[i].condition);
-        fprintf(f, " }%s\n", (i + 1 < result->num_cves) ? "," : "");
-    }
-    fprintf(f, "  ]\n");
-
-    fprintf(f, "}\n");
-
-    if (f != stdout) fclose(f);
 }
 
 void report_human(const analysis_result_t *result, const char *out_path) {
@@ -248,6 +128,8 @@ void report_human(const analysis_result_t *result, const char *out_path) {
         if (result->tree_truncated) {
             fprintf(f, "  WARNING: scan limits reached, extracted-tree results are incomplete\n");
         }
+        for (size_t i = 0; i < result->num_notes; i++)
+            fprintf(f, "  NOT UNPACKED 0x%zx : %s - %s\n", result->notes[i].offset, result->notes[i].type, result->notes[i].note);
     } else {
         fprintf(f, "--- Extractions: not run (use -e) ---\n");
     }
@@ -325,6 +207,10 @@ void report_human(const analysis_result_t *result, const char *out_path) {
                     fprintf(f, "  [%s] ", elf_risk_string(e->risk));
                     report_print_safe(f, e->path);
                     fprintf(f, "\n      %s\n", e->risk_note);
+                    if (e->imports[0]) fprintf(f, "      imports: %s\n", e->imports);
+                    if (e->sha256[0]) fprintf(f, "      sha256: %s (%zu bytes, %s, %s)\n", e->sha256, e->file_size, elf_arch_string(e->e_machine), e->is_stripped ? "stripped" : "not stripped");
+                    if (e->pkg_ref[0]) fprintf(f, "      package: %s\n", e->pkg_ref);
+                    if (e->startup_ref[0]) { fprintf(f, "      referenced by: "); report_print_safe(f, e->startup_ref); fprintf(f, "\n"); }
                     listed++;
                 }
             }
@@ -333,27 +219,49 @@ void report_human(const analysis_result_t *result, const char *out_path) {
         }
     }
 
-    /* Secrets: group repeats per file; public certificates are listed separately, they are not secrets */
+    /* Credentials: identical values (same fingerprint) are reported once with all their locations;
+     * public certificates are listed separately, they are not secrets. */
     {
         size_t ns = result->num_secrets;
         char *done = calloc(ns + 1, 1);
-        size_t shown = 0, certs = 0;
-        for (size_t i = 0; i < ns; i++) { if (result->secrets[i].type == CERTIFICATE) certs++; else shown++; }
-        fprintf(f, "--- Secrets (%zu) ---\n", shown);
+        size_t unique = 0, certs = 0;
+        for (size_t i = 0; done && i < ns; i++) {
+            if (result->secrets[i].type == CERTIFICATE) { certs++; continue; }
+            if (done[i]) continue;
+            unique++;
+            for (size_t j = i; j < ns; j++) if (!done[j] && report_same_secret(&result->secrets[i], &result->secrets[j])) done[j] = 1;
+        }
+        if (done) memset(done, 0, ns + 1);
+        fprintf(f, "--- Secrets and credentials (%zu unique) ---\n", unique);
         for (size_t i = 0; done && i < ns; i++) {
             const secret_finding_t *s = &result->secrets[i];
             if (s->type == CERTIFICATE || done[i]) continue;
-            size_t same = 1;
-            for (size_t j = i + 1; j < ns; j++) {
-                const secret_finding_t *t = &result->secrets[j];
-                if (!done[j] && t->type == s->type && strcmp(t->description, s->description) == 0 && strcmp(t->source, s->source) == 0) { done[j] = 1; same++; }
+            size_t occ = 0;
+            for (size_t j = i; j < ns; j++) if (!done[j] && report_same_secret(s, &result->secrets[j])) { done[j] = 1; occ++; }
+            char sev[16];
+            size_t k = 0;
+            for (const char *p = secret_severity_string(s->severity); *p && k + 1 < sizeof(sev); p++) sev[k++] = (char)toupper((unsigned char)*p);
+            sev[k] = '\0';
+            fprintf(f, "  [%s] %s: %s\n", sev, secret_type_string(s->type), s->description);
+            fprintf(f, "      confidence %.2f (unverified)%s", s->confidence, occ > 1 ? ", " : "");
+            if (occ > 1) fprintf(f, "%zu occurrences", occ);
+            fprintf(f, "\n");
+            if (s->evidence[0]) fprintf(f, "      evidence: %s\n", s->evidence);
+            fprintf(f, "      found in: ");
+            size_t shown = 0;
+            for (size_t j = i; j < ns && shown < 3; j++) {
+                if (!report_same_secret(s, &result->secrets[j])) continue;
+                if (shown) fprintf(f, ", ");
+                if (result->secrets[j].source[0]) report_print_safe(f, result->secrets[j].source);
+                else fprintf(f, "raw image");
+                fprintf(f, " @0x%zx", result->secrets[j].offset);
+                shown++;
             }
-            if (same > 1) fprintf(f, "  %s [%s] x%zu (first at 0x%zx, conf: %.2f)", secret_type_string(s->type), s->description, same, s->offset, s->confidence);
-            else fprintf(f, "  0x%zx : %s [%s] (conf: %.2f)", s->offset, secret_type_string(s->type), s->description, s->confidence);
-            if (s->source[0]) { fprintf(f, " in "); report_print_safe(f, s->source); }
+            if (occ > shown) fprintf(f, ", +%zu more", occ - shown);
             fprintf(f, "\n");
         }
         if (certs > 0) {
+            memset(done, 0, ns + 1);
             fprintf(f, "\n--- Embedded certificates (%zu) ---\n", certs);
             for (size_t i = 0; done && i < ns; i++) {
                 const secret_finding_t *s = &result->secrets[i];
@@ -370,6 +278,78 @@ void report_human(const analysis_result_t *result, const char *out_path) {
         }
         free(done);
     }
+    fprintf(f, "\n");
+
+    /* Entropy */
+    if (result->entropy_values && result->entropy_count > 0) {
+        static const char *sparks[] = {" ", " ", "\xe2\x96\x82", "\xe2\x96\x83", "\xe2\x96\x84", "\xe2\x96\x85", "\xe2\x96\x86", "\xe2\x96\x87", "\xe2\x96\x88"};
+        size_t step = (result->entropy_count > 64) ? (result->entropy_count / 64) : 1;
+        fprintf(f, "Entropy (each mark covers about %zu bytes; blank = near zero, full block = near 8 bits/byte): ", step * (result->entropy_window ? result->entropy_window : 1));
+        for (size_t i = 0; i < result->entropy_count; i += step) {
+            int idx = (int)result->entropy_values[i];
+            if (idx < 0) idx = 0;
+            if (idx > 8) idx = 8;
+            fprintf(f, "%s", sparks[idx]);
+        }
+        fprintf(f, "\n\n");
+    }
+
+    /* SBOM */
+    fprintf(f, "--- Components (SBOM) ---\n");
+    if (result->num_components == 0) {
+        fprintf(f, "  No version-range candidates returned\n");
+    } else {
+        size_t folded = 0;
+        char kver[64] = "";
+        for (size_t i = 0; i < result->num_components; i++) {
+            const component_t *c = &result->components[i];
+            if (!result->show_all_findings && strncmp(c->name, "kmod-", 5) == 0) {
+                folded++;
+                if (!kver[0]) snprintf(kver, sizeof(kver), "%s", c->version);
+                continue;
+            }
+            fprintf(f, "  %-24s %s (%s, %s)", c->name, c->version, c->source, c->ecosystem[0] ? c->ecosystem : "unknown");
+            if (c->location[0]) { fprintf(f, " in "); report_print_safe(f, c->location); }
+            fprintf(f, "\n");
+        }
+        if (folded > 0)
+            fprintf(f, "  kmod-* x%zu kernel module packages, e.g. version %s (listed individually with -v and in the report files)\n", folded, kver);
+    }
+    fprintf(f, "\n");
+
+    /* CVEs */
+    fprintf(f, "--- CVE Version-Range Candidates (%zu) ---\n", result->num_cves);
+    if (result->dataset_version && strcmp(result->dataset_version, "unavailable") == 0)
+        fprintf(f, "  CVE correlation skipped: no readable local vulnerability mirror.\n");
+    else
+        fprintf(f, "  Version-range candidates from local mirror %s (%zu advisories). A match is not proof of vulnerability; vendor patches, backports, build options and reachability are not verified.\n",
+                result->dataset_version ? result->dataset_version : "none", result->dataset_records);
+    if (result->num_cves == 0) {
+        fprintf(f, "  No version-range candidates returned\n");
+    } else {
+        for (size_t i = 0; i < result->num_cves; i++) {
+            const cve_entry_t *c = &result->cves[i];
+            fprintf(f, "  [%s] %s  %s %s: %s\n", c->severity, c->cve_id, c->component, c->matched_version, c->description);
+            fprintf(f, "      %s", c->match);
+            if (c->introduced_version[0]) fprintf(f, ", introduced: %s", c->introduced_version);
+            if (c->fixed_version[0]) fprintf(f, ", fixed before: %s", c->fixed_version);
+            if (c->affected_version[0]) fprintf(f, ", last affected: %s", c->affected_version);
+            if (c->source[0]) fprintf(f, ", source: %s", c->source);
+            if (c->ecosystem[0]) fprintf(f, ", ecosystem: %s", c->ecosystem);
+            if (c->range_type[0]) fprintf(f, ", range: %s", c->range_type);
+            if (c->cvss_vector[0]) fprintf(f, ", CVSS: %s", c->cvss_vector);
+            if (c->condition[0]) fprintf(f, ", requires: %s", c->condition);
+            if (c->matched_location[0]) { fprintf(f, ", component found in "); report_print_safe(f, c->matched_location); }
+            fprintf(f, "\n");
+            if (c->source_url[0]) { fprintf(f, "      advisory: "); report_print_safe(f, c->source_url); fprintf(f, "\n"); }
+        }
+    }
 
     if (f != stdout) fclose(f);
+}
+
+int report_same_secret(const secret_finding_t *a, const secret_finding_t *b) {
+    if (a->type != b->type) return 0;
+    if (a->fingerprint && b->fingerprint) return a->fingerprint == b->fingerprint;
+    return strcmp(a->description, b->description) == 0 && strcmp(a->source, b->source) == 0;
 }
