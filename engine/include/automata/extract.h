@@ -24,6 +24,16 @@ int extract_have_bzip2(void);
 int extract_have_zstd(void);
 int extract_have_lz4(void);
 
+/* Something that was detected but could not be unpacked, with the reason (missing tool, unsupported data, ...). */
+typedef struct {
+    size_t offset;
+    char type[16];
+    char note[160];
+} extract_note_t;
+
+int extract_all_ex(const uint8_t *data, size_t size, const char *out_dir, extract_result_t *out_results, size_t max_results, size_t *out_count,
+                   extract_note_t *notes, size_t max_notes, size_t *out_notes);
+
 int extract_all(const uint8_t *data, size_t size, const char *out_dir, extract_result_t *out_results, size_t max_results, size_t *out_count);
 
 #endif /* AUTOMATA_EXTRACT_H */

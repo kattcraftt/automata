@@ -250,14 +250,24 @@ int extract_have_lz4(void) { return 0; }
 int extract_lz4(const uint8_t *d, size_t s, size_t o, const char *dir, extract_result_t *r) { (void)d; (void)s; (void)o; (void)dir; (void)r; return -1; }
 #endif
 
-int extract_all(const uint8_t *data, size_t size, const char *out_dir, extract_result_t *out_results, size_t max_results, size_t *out_count) {
-    size_t count = 0;
+static void add_note(extract_note_t *notes, size_t max, size_t *n, size_t offset, const char *type, const char *note) {
+    if (!notes || *n >= max) return;
+    notes[*n].offset = offset;
+    safe_strncpy(notes[*n].type, type, sizeof(notes[*n].type));
+    safe_strncpy(notes[*n].note, note, sizeof(notes[*n].note));
+    (*n)++;
+}
+
+int extract_all_ex(const uint8_t *data, size_t size, const char *out_dir, extract_result_t *out_results, size_t max_results, size_t *out_count,
+                   extract_note_t *notes, size_t max_notes, size_t *out_notes) {
+    size_t count = 0, nnotes = 0;
     size_t num_findings = 0;
     finding_t *findings = malloc(sizeof(finding_t) * EXTRACT_MAX_FINDINGS);
     if (!findings) return -1;
 
     if (identify_scan(data, size, findings, EXTRACT_MAX_FINDINGS, &num_findings) == 0) {
         size_t skip_until = 0;   /* do not re-extract matches inside a region already unpacked */
+        int tried_jffs2 = 0, tried_ubi = 0, tried_cramfs_tool = 0;   /* one failure per kind is enough to report */
         for (size_t i = 0; i < num_findings && count < max_results; i++) {
             const finding_t *fd = &findings[i];
             if (fd->confidence < IDENTIFY_MIN_CONFIDENCE) continue;
@@ -265,26 +275,38 @@ int extract_all(const uint8_t *data, size_t size, const char *out_dir, extract_r
 
             extract_result_t res;
             int ok = -1;
+            const char *type_name = NULL;       /* set when an extraction was attempted */
+            const char *why = "extraction failed (corrupt, truncated or unsupported data)";
             switch (fd->type) {
                 case SIG_GZIP:
+                    type_name = "gzip";
                     ok = extract_gzip(data, size, fd->offset, out_dir, &res);
                     break;
                 case SIG_XZ:
                 case SIG_LZMA:
+                    type_name = fd->type == SIG_XZ ? "xz" : "lzma";
                     ok = extract_lzma(data, size, fd->offset, out_dir, &res);
                     break;
                 case SIG_BZIP2:
+                    type_name = "bzip2";
+                    if (!extract_have_bzip2()) why = "libbz2 support was not compiled in (install libbz2-dev and rebuild)";
                     ok = extract_bzip2(data, size, fd->offset, out_dir, &res);
                     break;
                 case SIG_ZSTD:
+                    type_name = "zstd";
+                    if (!extract_have_zstd()) why = "libzstd support was not compiled in (install libzstd-dev and rebuild)";
                     ok = extract_zstd(data, size, fd->offset, out_dir, &res);
                     break;
                 case SIG_LZ4:
+                    type_name = "lz4";
+                    if (!extract_have_lz4()) why = "liblz4 support was not compiled in (install liblz4-dev and rebuild)";
                     ok = extract_lz4(data, size, fd->offset, out_dir, &res);
                     break;
                 case SIG_CRAMFS: {
                     size_t used = cramfs_size(data, size, fd->offset);
-                    if (used == 0) break;
+                    if (used == 0 || tried_cramfs_tool) break;
+                    type_name = "cramfs";
+                    if (!cramfs_available()) { why = "fsck.cramfs not found (install util-linux); filesystem was detected but not unpacked"; tried_cramfs_tool = 1; }
                     char sub[512];
                     snprintf(sub, sizeof(sub), "%s/cramfs-0x%zx", out_dir, fd->offset);
                     if (cramfs_extract(data, size, fd->offset, sub) == 0) {
@@ -295,16 +317,30 @@ int extract_all(const uint8_t *data, size_t size, const char *out_dir, extract_r
                 }
                 case SIG_JFFS2_LE:
                 case SIG_JFFS2_BE: {
+                    if (tried_jffs2) break;
+                    type_name = "jffs2";
                     char sub[512];
                     snprintf(sub, sizeof(sub), "%s/jffs2-0x%zx", out_dir, fd->offset);
                     size_t span = 0, nfiles = 0, unsup = 0;
                     if (jffs2_extract(data, size, fd->offset, fd->type == SIG_JFFS2_BE, sub, &span, &nfiles, &unsup) == 0) {
                         fill_result(&res, sub, "jffs2", fd->offset, span, 0);
                         ok = 0;
+                        if (unsup > 0) {
+                            char msg[128];
+                            snprintf(msg, sizeof(msg), "%zu data nodes use an unsupported compression (lzo/lzma/dynrubin); those files are incomplete", unsup);
+                            add_note(notes, max_notes, &nnotes, fd->offset, "jffs2", msg);
+                        }
+                    } else {
+                        tried_jffs2 = 1;
+                        why = "no usable nodes (corrupt image, or every data node uses an unsupported compression)";
                     }
                     break;
                 }
                 case SIG_UBI: {
+                    if (tried_ubi) break;
+                    type_name = "ubi";
+                    tried_ubi = 1;
+                    if (!ubi_available()) why = "ubireader_extract_files not found (pip install ubi_reader); UBI image was detected but not unpacked";
                     char sub[512];
                     snprintf(sub, sizeof(sub), "%s/ubi-0x%zx", out_dir, fd->offset);
                     if (ubi_extract(data, size, fd->offset, sub) == 0) {
@@ -317,6 +353,8 @@ int extract_all(const uint8_t *data, size_t size, const char *out_dir, extract_r
                 case SIG_SQUASHFS_BE: {
                     size_t used = squashfs_superblock_size(data, size, fd->offset);
                     if (used == 0) break;
+                    type_name = "squashfs";
+                    if (!squashfs_available()) why = "unsquashfs not found (install squashfs-tools); filesystem was detected but not unpacked";
                     char sub[512];
                     snprintf(sub, sizeof(sub), "%s/squashfs-0x%zx", out_dir, fd->offset);
                     if (squashfs_extract(data, size, fd->offset, sub) == 0) {
@@ -332,11 +370,18 @@ int extract_all(const uint8_t *data, size_t size, const char *out_dir, extract_r
                 if (out_results) out_results[count] = res;
                 count++;
                 if (res.compressed > 0) skip_until = fd->offset + res.compressed;
+            } else if (type_name) {
+                add_note(notes, max_notes, &nnotes, fd->offset, type_name, why);
             }
         }
     }
 
     free(findings);
     if (out_count) *out_count = count;
+    if (out_notes) *out_notes = nnotes;
     return 0;
+}
+
+int extract_all(const uint8_t *data, size_t size, const char *out_dir, extract_result_t *out_results, size_t max_results, size_t *out_count) {
+    return extract_all_ex(data, size, out_dir, out_results, max_results, out_count, NULL, 0, NULL);
 }

@@ -388,7 +388,7 @@ void elf_review(const uint8_t *data, size_t size, elf_info_t *info) {
         if ((c & ELFCAP_DUP) && runs && known) {
             info->risk = 2; why = "remote access service: accepts connections, redirects stdio and executes programs (confirm it is meant to be enabled)";
         } else if ((c & ELFCAP_DUP) && runs && tiny) {
-            info->risk = 3; why = "bind-shell shape in a small, unrecognised binary: accepts connections, redirects stdio and executes programs";
+            info->risk = 3; why = "suspected bind-shell behaviour in a small, unrecognised binary (imports accept connections, redirect stdio and execute programs); review manually";
         } else if (c & ELFCAP_SYSTEM) {
             info->risk = 2; why = "network service that runs shell command strings (system/popen): command-injection surface";
         } else if ((c & ELFCAP_SHELLSTR) && runs) {
@@ -399,5 +399,6 @@ void elf_review(const uint8_t *data, size_t size, elf_info_t *info) {
     } else if (c & ELFCAP_SYSTEM) {
         info->risk = 1; why = "runs shell command strings (system/popen)";
     }
-    if (why) snprintf(info->risk_note, sizeof(info->risk_note), "%s [%s]", why, imports);
+    if (why) snprintf(info->risk_note, sizeof(info->risk_note), "%s", why);
+    snprintf(info->imports, sizeof(info->imports), "%s", imports);
 }

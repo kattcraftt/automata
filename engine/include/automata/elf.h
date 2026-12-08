@@ -21,6 +21,11 @@ typedef struct {
     uint32_t caps;      /* ELFCAP_* bits from imports/strings (executables only) */
     int risk;           /* 0 none, 1 low, 2 medium, 3 high */
     char risk_note[220];
+    char imports[160];      /* the capability-relevant imports that led to the rating (evidence) */
+    size_t file_size;       /* recorded for rated binaries so they can be identified later */
+    char sha256[65];        /* lower-case hex SHA-256, recorded for rated binaries */
+    char startup_ref[200];  /* extracted config/init files that mention this binary (flagged binaries only) */
+    char pkg_ref[224];      /* package database entry with the same name and full version */
     char path[256];     /* file inside an extracted tree; empty = raw image */
 } elf_info_t;
 
