@@ -4,6 +4,8 @@
 #include "automata/identify.h"
 #include "automata/extract.h"
 #include "automata/util.h"
+#include "automata/hash.h"
+#include <ctype.h>
 #include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -22,7 +24,12 @@ typedef struct {
     const char *base;
     const tree_limits_t *lim;
     tree_results_t *out;
+    char **etc_paths;       /* small config/init files, kept to see which flagged binaries they mention */
+    size_t n_etc, cap_etc;
 } tree_ctx_t;
+
+#define ETC_MAX_FILES 2000
+#define ETC_MAX_SIZE  (128 * 1024)
 
 void tree_limits_default(tree_limits_t *lim) {
     if (!lim) return;
@@ -67,7 +74,9 @@ static int is_container(sig_type_t t) {
 static void add_component(tree_results_t *o, const component_t *c, const char *label) {
     for (size_t i = 0; i < o->num_components; i++) {
         if (strcasecmp(o->components[i].name, c->name) == 0 &&
-            strcmp(o->components[i].version, c->version) == 0) return;
+            strcmp(o->components[i].version, c->version) == 0 &&
+            strcmp(o->components[i].source, c->source) == 0 &&
+            strcmp(o->components[i].ecosystem, c->ecosystem) == 0) return;
     }
     if (o->num_components >= o->max_components) { o->truncated = 1; return; }
     component_t *d = &o->components[o->num_components++];
@@ -119,6 +128,12 @@ static void process_file(tree_ctx_t *c, const char *path, const struct stat *st,
                 if (elf_parse_buf(mf.data, mf.size, e) == 0) {
                     safe_strncpy(e->path, label, sizeof(e->path));
                     elf_review(mf.data, mf.size, e);
+                    if (e->risk >= 1) {
+                        uint8_t digest[32];
+                        sha256_hash(mf.data, mf.size, digest);
+                        for (int k = 0; k < 32; k++) snprintf(e->sha256 + 2 * k, 3, "%02x", digest[k]);
+                        e->file_size = mf.size;
+                    }
                     o->num_elfs++;
                 }
             } else {
@@ -144,6 +159,19 @@ static void process_file(tree_ctx_t *c, const char *path, const struct stat *st,
         if (sbom_scan(mf.data, mf.size, comps, PER_FILE_COMPONENTS, &ncomp) == 0) {
             if (ncomp > PER_FILE_COMPONENTS) ncomp = PER_FILE_COMPONENTS;
             for (size_t i = 0; i < ncomp; i++) add_component(o, &comps[i], label);
+        }
+
+        if (size <= ETC_MAX_SIZE && c->n_etc < ETC_MAX_FILES && !elf_header_valid(mf.data, mf.size) &&
+            (strncmp(label, "etc/", 4) == 0 || strstr(label, "/etc/") != NULL)) {
+            if (c->n_etc == c->cap_etc) {
+                size_t nc = c->cap_etc ? c->cap_etc * 2 : 64;
+                char **np = realloc(c->etc_paths, nc * sizeof(*np));
+                if (np) { c->etc_paths = np; c->cap_etc = nc; }
+            }
+            if (c->n_etc < c->cap_etc) {
+                char *dup = strdup(path);
+                if (dup) c->etc_paths[c->n_etc++] = dup;
+            }
         }
 
         /* OpenWrt package database: exact versions for every installed package */
@@ -192,6 +220,59 @@ static void walk(tree_ctx_t *c, const char *dir, int depth, int dir_depth) {
     free(list);
 }
 
+static int word_in(const uint8_t *h, size_t hn, const char *w) {
+    size_t wn = strlen(w);
+    if (wn < 3 || hn < wn) return 0;
+    for (size_t i = 0; i + wn <= hn; i++) {
+        const uint8_t *p = memchr(h + i, w[0], hn - i - wn + 1);
+        if (!p) return 0;
+        i = (size_t)(p - h);
+        if (memcmp(p, w, wn) == 0) {
+            int before = (i == 0) || !(isalnum(h[i - 1]) || h[i - 1] == '_');
+            int after = (i + wn == hn) || !(isalnum(h[i + wn]) || h[i + wn] == '_');
+            if (before && after) return 1;
+        }
+    }
+    return 0;
+}
+
+/* For flagged binaries: which package database entry and which init/config files refer to them. */
+static void correlate(tree_ctx_t *c, size_t first_elf) {
+    tree_results_t *o = c->out;
+    size_t flagged[64], nflag = 0;
+    for (size_t i = first_elf; i < o->num_elfs && nflag < 64; i++) {
+        if (o->elfs[i].risk < 2) continue;
+        const char *b = strrchr(o->elfs[i].path, '/');
+        b = b ? b + 1 : o->elfs[i].path;
+        for (size_t k = 0; k < o->num_components; k++) {
+            if (strcmp(o->components[k].source, "opkg") == 0 && strcasecmp(o->components[k].name, b) == 0) {
+                snprintf(o->elfs[i].pkg_ref, sizeof(o->elfs[i].pkg_ref), "%s %s (package database)", o->components[k].name, o->components[k].version);
+                break;
+            }
+        }
+        flagged[nflag++] = i;
+    }
+    if (nflag == 0) return;
+    for (size_t f = 0; f < c->n_etc; f++) {
+        mapped_file_t mf;
+        if (map_file(c->etc_paths[f], &mf) != 0) continue;
+        const char *label = label_for(c, c->etc_paths[f]);
+        for (size_t k = 0; k < nflag; k++) {
+            elf_info_t *e = &o->elfs[flagged[k]];
+            const char *b = strrchr(e->path, '/');
+            b = b ? b + 1 : e->path;
+            size_t cur = strlen(e->startup_ref);
+            if (cur + 4 < sizeof(e->startup_ref) && word_in(mf.data, mf.size, b)) {
+                if (strstr(e->startup_ref, label) == NULL) {
+                    int w = snprintf(e->startup_ref + cur, sizeof(e->startup_ref) - cur, "%s%s", cur ? ", " : "", label);
+                    if (w < 0 || (size_t)w >= sizeof(e->startup_ref) - cur) e->startup_ref[cur] = '\0';   /* did not fit: drop it whole */
+                }
+            }
+        }
+        unmap_file(&mf);
+    }
+}
+
 int tree_scan(const char *label_base, const char *path, const tree_limits_t *lim, tree_results_t *out) {
     if (!path || !out) return -1;
     tree_limits_t defaults;
@@ -199,9 +280,13 @@ int tree_scan(const char *label_base, const char *path, const tree_limits_t *lim
 
     struct stat st;
     if (lstat(path, &st) != 0) return -1;
-    tree_ctx_t c = { label_base, lim, out };
+    tree_ctx_t c = { label_base, lim, out, NULL, 0, 0 };
+    size_t first_elf = out->num_elfs;
     if (S_ISDIR(st.st_mode)) walk(&c, path, 0, 0);
     else if (S_ISREG(st.st_mode)) process_file(&c, path, &st, 0);
     else return -1;
+    if (lim->analyze) correlate(&c, first_elf);
+    for (size_t i = 0; i < c.n_etc; i++) free(c.etc_paths[i]);
+    free(c.etc_paths);
     return 0;
 }
