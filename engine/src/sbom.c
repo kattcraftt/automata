@@ -3,6 +3,7 @@
 #include "automata/util.h"
 #include <string.h>
 #include <stdlib.h>
+#include <ctype.h>
 
 typedef struct {
     const char *prefix;     /* string to search for */
@@ -128,6 +129,7 @@ int sbom_scan(const uint8_t *data, size_t size, component_t *out, size_t max, si
                     safe_strncpy(out[count].name, pat->comp_name, sizeof(out[count].name));
                     safe_strncpy(out[count].version, version, sizeof(out[count].version));
                     safe_strncpy(out[count].source, "string", sizeof(out[count].source));
+                    safe_strncpy(out[count].ecosystem, "unknown", sizeof(out[count].ecosystem));
                 }
                 count++;
             }
@@ -165,57 +167,67 @@ static const opkg_alias_t opkg_aliases[] = {
     { "wpad-basic",    "wpad" }
 };
 
-static void opkg_clean_version(const char *in, char *out, size_t out_sz) {
-    /* "2.1-1" -> "2.1", "4.9.152-1-abc123" -> "4.9.152": the part after the first '-' is the package release */
-    size_t n = 0;
-    while (in[n] && in[n] != '-' && in[n] != ' ' && n < out_sz - 1) { out[n] = in[n]; n++; }
-    out[n] = '\0';
+static int opkg_status_is_installed(const char *status) {
+    if (!status || !*status) return 0;
+    const char *end = status + strlen(status);
+    while (end > status && isspace((unsigned char)end[-1])) --end;
+    const char *begin = end;
+    while (begin > status && !isspace((unsigned char)begin[-1])) --begin;
+    return (size_t)(end - begin) == strlen("installed") &&
+           memcmp(begin, "installed", strlen("installed")) == 0;
+}
+
+static void opkg_emit(component_t *out, size_t max, size_t *count,
+                      const char *name, const char *version, const char *status) {
+    if (!name[0] || !version[0] || !opkg_status_is_installed(status) || *count >= max) return;
+    const char *canonical = name;
+    for (size_t a = 0; a < sizeof(opkg_aliases) / sizeof(opkg_aliases[0]); ++a) {
+        if (strcmp(name, opkg_aliases[a].opkg_name) == 0) {
+            canonical = opkg_aliases[a].canonical;
+            break;
+        }
+    }
+    for (size_t i = 0; i < *count; ++i) {
+        if (strcmp(out[i].name, canonical) == 0 && strcmp(out[i].version, version) == 0 &&
+            strcmp(out[i].ecosystem, "OpenWrt") == 0) return;
+    }
+    component_t *c = &out[(*count)++];
+    memset(c, 0, sizeof(*c));
+    safe_strncpy(c->name, canonical, sizeof(c->name));
+    safe_strncpy(c->version, version, sizeof(c->version));
+    safe_strncpy(c->source, "opkg", sizeof(c->source));
+    safe_strncpy(c->ecosystem, "OpenWrt", sizeof(c->ecosystem));
 }
 
 int sbom_parse_opkg_status(const uint8_t *data, size_t size, component_t *out, size_t max, size_t *out_count) {
-    if (data == NULL || out == NULL || out_count == NULL) return -1;
-    size_t count = 0;
-    char name[128] = "";
-
-    size_t i = 0;
+    if (!data || !out_count || (!out && max > 0)) return -1;
+    *out_count = 0;
+    char name[128] = "", version[128] = "", status[64] = "";
+    size_t i = 0, count = 0;
     while (i < size) {
-        size_t ls = i;
-        while (i < size && data[i] != '\n') i++;
-        size_t len = i - ls;
-        if (i < size) i++;                      /* skip newline */
+        size_t line_start = i;
+        while (i < size && data[i] != '\n') ++i;
+        size_t len = i - line_start;
+        if (i < size) ++i;
+        while (len > 0 && data[line_start + len - 1] == '\r') --len;
 
-        if (len > 9 && memcmp(data + ls, "Package: ", 9) == 0) {
-            size_t n = len - 9;
-            if (n >= sizeof(name)) n = sizeof(name) - 1;
-            memcpy(name, data + ls + 9, n);
-            name[n] = '\0';
-            while (n > 0 && (name[n - 1] == '\r' || name[n - 1] == ' ')) name[--n] = '\0';
-        } else if (len > 9 && memcmp(data + ls, "Version: ", 9) == 0 && name[0]) {
-            char raw[128];
-            size_t n = len - 9;
-            if (n >= sizeof(raw)) n = sizeof(raw) - 1;
-            memcpy(raw, data + ls + 9, n);
-            raw[n] = '\0';
-            while (n > 0 && (raw[n - 1] == '\r' || raw[n - 1] == ' ')) raw[--n] = '\0';
-
-            char ver[64];
-            opkg_clean_version(raw, ver, sizeof(ver));
-
-            const char *canon = name;
-            for (size_t a = 0; a < sizeof(opkg_aliases) / sizeof(opkg_aliases[0]); a++) {
-                if (strcmp(name, opkg_aliases[a].opkg_name) == 0) { canon = opkg_aliases[a].canonical; break; }
-            }
-
-            if (ver[0] && count < max) {
-                safe_strncpy(out[count].name, canon, sizeof(out[count].name));
-                safe_strncpy(out[count].version, ver, sizeof(out[count].version));
-                safe_strncpy(out[count].source, "opkg", sizeof(out[count].source));
-                out[count].location[0] = '\0';
-                count++;
-            }
-            name[0] = '\0';
+        if (len == 0) {
+            opkg_emit(out, max, &count, name, version, status);
+            name[0] = version[0] = status[0] = '\0';
+            continue;
+        }
+        if (len >= 9 && memcmp(data + line_start, "Package: ", 9) == 0) {
+            size_t n = len - 9; if (n >= sizeof(name)) n = sizeof(name) - 1;
+            memcpy(name, data + line_start + 9, n); name[n] = '\0';
+        } else if (len >= 9 && memcmp(data + line_start, "Version: ", 9) == 0) {
+            size_t n = len - 9; if (n >= sizeof(version)) n = sizeof(version) - 1;
+            memcpy(version, data + line_start + 9, n); version[n] = '\0';
+        } else if (len >= 8 && memcmp(data + line_start, "Status: ", 8) == 0) {
+            size_t n = len - 8; if (n >= sizeof(status)) n = sizeof(status) - 1;
+            memcpy(status, data + line_start + 8, n); status[n] = '\0';
         }
     }
+    opkg_emit(out, max, &count, name, version, status);
     *out_count = count;
     return 0;
 }
