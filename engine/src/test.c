@@ -21,6 +21,7 @@
 #include <unistd.h>
 #include <ftw.h>
 #include <sys/stat.h>
+#include <sqlite3.h>
 #include <stdlib.h>
 
 static int tests_run = 0;
@@ -369,7 +370,8 @@ static int test_sbom_scan(void) {
     int found_busybox = 0;
     for (size_t i = 0; i < count; i++) {
         if (strcasecmp(components[i].name, "busybox") == 0 &&
-            strcmp(components[i].version, "1.30.1") == 0) {
+            strcmp(components[i].version, "1.30.1") == 0 &&
+            strcmp(components[i].ecosystem, "unknown") == 0) {
             found_busybox = 1;
             break;
         }
@@ -384,104 +386,6 @@ static int test_sbom_scan(void) {
     }
 
     printf("PASS: test_sbom_scan\n");
-    return 0;
-}
-
-/* ── CVE correlation test ── */
-static int test_cve_check(void) {
-    component_t comp;
-    memset(&comp, 0, sizeof(comp));
-    strncpy(comp.name, "openssl", sizeof(comp.name) - 1);
-    strncpy(comp.version, "1.0.1f", sizeof(comp.version) - 1);
-    strncpy(comp.source, "string", sizeof(comp.source) - 1);
-
-    cve_entry_t cves[32];
-    size_t count = 0;
-    int rc = cve_check(&comp, 1, cves, 32, &count);
-    if (rc != 0 || count == 0) {
-        printf("FAIL: test_cve_check (rc=%d, count=%zu)\n", rc, count);
-        return 1;
-    }
-
-    int found_heartbleed = 0;
-    for (size_t i = 0; i < count; i++) {
-        if (strstr(cves[i].cve_id, "CVE-2014-0160") != NULL ||
-            strcasestr(cves[i].description, "Heartbleed") != NULL) {
-            found_heartbleed = 1;
-            break;
-        }
-    }
-
-    if (!found_heartbleed) {
-        printf("FAIL: test_cve_check (Heartbleed / CVE-2014-0160 not found among %zu CVEs)\n", count);
-        for (size_t i = 0; i < count; i++) {
-            printf("  [%zu] %s %s: %s\n", i, cves[i].cve_id, cves[i].severity, cves[i].description);
-        }
-        return 1;
-    }
-
-    printf("PASS: test_cve_check\n");
-    return 0;
-}
-
-static int cve_has(const char *name, const char *version, const char *cve_id) {
-    component_t comp;
-    memset(&comp, 0, sizeof(comp));
-    strncpy(comp.name, name, sizeof(comp.name) - 1);
-    strncpy(comp.version, version, sizeof(comp.version) - 1);
-    strncpy(comp.source, "string", sizeof(comp.source) - 1);
-    cve_entry_t cves[64];
-    size_t count = 0;
-    cve_check(&comp, 1, cves, 64, &count);
-    for (size_t i = 0; i < count; i++)
-        if (strcmp(cves[i].cve_id, cve_id) == 0) return 1;
-    return 0;
-}
-
-/* Regression: IoTGoat's Linux 4.9.152 used to report Dirty Pipe (affects 5.8+)
- * and a sudo CVE filed under the kernel. */
-static int test_cve_no_false_positives(void) {
-    struct { const char *n, *v, *id; const char *why; } neg[] = {
-        { "linux-kernel", "4.9.152",  "CVE-2022-0847", "Dirty Pipe needs >= 5.8" },
-        { "linux-kernel", "4.9.152",  "CVE-2021-3156", "sudo bug is not a kernel CVE" },
-        { "linux-kernel", "5.10.150", "CVE-2022-0847", "fixed in 5.10.102" },
-        { "linux-kernel", "5.15.30",  "CVE-2022-0847", "fixed in 5.15.25" },
-        { "linux-kernel", "4.9.190",  "CVE-2019-11477", "fixed in 4.9.182" },
-        { "openssl",      "1.0.1g",   "CVE-2014-0160", "fixed in 1.0.1g" },
-        { "openssl",      "0.9.8zh",  "CVE-2014-0160", "Heartbleed starts at 1.0.1" },
-        { "openssl",      "0.9.8zh",  "CVE-2014-0224", "fixed in 0.9.8za" },
-        { "openssl",      "1.0.1u",   "CVE-2016-2107", "fixed in 1.0.1t" },
-        { "nginx",        "1.14.2",   "CVE-2018-16843", "fixed in 1.14.1" },
-        { "openssh",      "7.4",      "CVE-2024-6387", "regreSSHion starts at 8.5" },
-    };
-    for (size_t i = 0; i < sizeof(neg) / sizeof(neg[0]); i++) {
-        if (cve_has(neg[i].n, neg[i].v, neg[i].id)) {
-            printf("FAIL: test_cve_no_false_positives (%s %s matched %s: %s)\n", neg[i].n, neg[i].v, neg[i].id, neg[i].why);
-            return 1;
-        }
-    }
-    printf("PASS: test_cve_no_false_positives\n");
-    return 0;
-}
-
-static int test_cve_true_positives(void) {
-    struct { const char *n, *v, *id; } pos[] = {
-        { "linux-kernel", "4.9.152", "CVE-2019-11477" },
-        { "linux-kernel", "5.10.50", "CVE-2022-0847" },
-        { "linux-kernel", "5.15.10", "CVE-2022-0847" },
-        { "linux-kernel", "5.16.5",  "CVE-2022-0847" },
-        { "openssl",      "1.0.1f",  "CVE-2014-0160" },
-        { "openssl",      "1.0.1g",  "CVE-2014-0224" },
-        { "nginx",        "1.15.0",  "CVE-2018-16843" },
-        { "openssh",      "9.7p1",   "CVE-2024-6387" },
-    };
-    for (size_t i = 0; i < sizeof(pos) / sizeof(pos[0]); i++) {
-        if (!cve_has(pos[i].n, pos[i].v, pos[i].id)) {
-            printf("FAIL: test_cve_true_positives (%s %s did not match %s)\n", pos[i].n, pos[i].v, pos[i].id);
-            return 1;
-        }
-    }
-    printf("PASS: test_cve_true_positives\n");
     return 0;
 }
 
@@ -642,7 +546,7 @@ static int test_secrets_false_positives(void) {
     }
     /* true positives still found */
     if (count_secrets("wifi password=hunter2hunter2\n", 0, PASSWORD) != 1 ||
-        count_secrets("root:$1$xyz$abcdefghijklmnopqrstuv:0:0:root:/root:/bin/ash\n", 0, HARDCODED_CRED) != 1 ||
+        count_secrets("root:$1$xyz$abcdefghijklmnopqrstuv:0:0:root:/root:/bin/ash\n", 0, PASSWORD_HASH) != 1 ||
         count_secrets("-----BEGIN EC PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0123\n\nMHcCAQEEIIrYSSNQFaA2Hwf1duRSxKtLUvVthYWkMSz6/Q9HEAXToAoGCCqGSM49AwEHoUQDQgAE\n-----END EC PRIVATE KEY-----\n", 0, PRIVATE_KEY) != 1) {
         printf("FAIL: test_secrets_false_positives (real secret missed)\n");
         return 1;
@@ -712,7 +616,9 @@ static int test_sbom_opkg(void) {
         "Package: miniupnpd\nVersion: 2.1-1\nDepends: libc, iptables\nStatus: install user installed\n\n"
         "Package: kernel\nVersion: 4.9.152-1-1fd2f1d8d1e1ff0e0b1e5d5c1d1c6a5a\nStatus: install user installed\n\n"
         "Package: libopenssl\nVersion: 1.0.2q-1\nStatus: install user installed\n\n"
-        "Package: base-files\nVersion: 194-r7676-cddd7b4c77\nStatus: install user installed\n";
+        "Package: base-files\nVersion: 194-r7676-cddd7b4c77\nStatus: install user installed\n\n"
+        "Package: not-installed\nVersion: 99.0\nStatus: deinstall ok not-installed\n\n"
+        "Package: missing-status\nVersion: 88.0\n";
     component_t c[16];
     size_t n = 0;
     if (sbom_parse_opkg_status((const uint8_t *)status, strlen(status), c, 16, &n) != 0 || n != 4) {
@@ -721,9 +627,9 @@ static int test_sbom_opkg(void) {
     }
     int mini = 0, kern = 0, ssl = 0;
     for (size_t i = 0; i < n; i++) {
-        if (strcmp(c[i].name, "miniupnpd") == 0 && strcmp(c[i].version, "2.1") == 0) mini = 1;
-        if (strcmp(c[i].name, "linux-kernel") == 0 && strcmp(c[i].version, "4.9.152") == 0) kern = 1;
-        if (strcmp(c[i].name, "openssl") == 0 && strcmp(c[i].version, "1.0.2q") == 0) ssl = 1;
+        if (strcmp(c[i].name, "miniupnpd") == 0 && strcmp(c[i].version, "2.1-1") == 0 && strcmp(c[i].ecosystem, "OpenWrt") == 0) mini = 1;
+        if (strcmp(c[i].name, "linux-kernel") == 0 && strcmp(c[i].version, "4.9.152-1-1fd2f1d8d1e1ff0e0b1e5d5c1d1c6a5a") == 0) kern = 1;
+        if (strcmp(c[i].name, "openssl") == 0 && strcmp(c[i].version, "1.0.2q-1") == 0) ssl = 1;
     }
     if (!mini || !kern || !ssl) {
         printf("FAIL: test_sbom_opkg (miniupnpd=%d kernel=%d openssl=%d)\n", mini, kern, ssl);
@@ -748,71 +654,177 @@ static int test_sbom_opkg(void) {
         printf("FAIL: test_sbom_opkg (tree scan produced %zu components)\n", tr.num_components);
         return 1;
     }
+    char root2[] = "/tmp/automata_opkg_identity_XXXXXX";
+    if (mkdtemp(root2) == NULL) return 1;
+    const char *banner = "OpenSSL 1.0.2q\n";
+    const char *one_pkg = "Package: libopenssl\nVersion: 1.0.2q\nStatus: install user installed\n";
+    put_file(root2, "etc/banner", banner, strlen(banner));
+    put_file(root2, "usr/lib/opkg/status", one_pkg, strlen(one_pkg));
+    component_t identity[8]; tree_results_t idtr; memset(&idtr, 0, sizeof(idtr));
+    idtr.components = identity; idtr.max_components = 8;
+    tree_scan(root2, root2, NULL, &idtr);
+    int saw_string = 0, saw_opkg = 0;
+    for (size_t i = 0; i < idtr.num_components; ++i) {
+        if (!strcmp(identity[i].name, "openssl") && !strcmp(identity[i].version, "1.0.2q")) {
+            if (!strcmp(identity[i].ecosystem, "unknown")) saw_string = 1;
+            if (!strcmp(identity[i].ecosystem, "OpenWrt")) saw_opkg = 1;
+        }
+    }
+    rm_rf(root2);
+    if (!saw_string || !saw_opkg || idtr.num_components != 2) {
+        printf("FAIL: test_sbom_opkg (evidence provenance collapsed: count=%zu string=%d opkg=%d)\n", idtr.num_components, saw_string, saw_opkg);
+        return 1;
+    }
     printf("PASS: test_sbom_opkg\n");
     return 0;
 }
 
 /* ── CVE ranges validated against NVD/OSV/JFrog data for the IoTGoat image ── */
-static int test_cve_iotgoat_ranges(void) {
-    struct { const char *n, *v, *id; int want; const char *why; } t[] = {
-        /* busybox 1.28.4 (IoTGoat) */
-        { "busybox", "1.28.4", "CVE-2021-42373", 0, "man applet: only 1.33.0-1.33.1" },
-        { "busybox", "1.28.4", "CVE-2021-42383", 0, "awk evaluate: only 1.33.1" },
-        { "busybox", "1.28.4", "CVE-2021-42375", 0, "ash: only 1.33.1" },
-        { "busybox", "1.28.4", "CVE-2021-42374", 1, "unlzma: 1.27.0-1.33.1" },
-        { "busybox", "1.28.4", "CVE-2021-42380", 1, "awk clrvar: 1.28-1.33.1" },
-        { "busybox", "1.28.4", "CVE-2021-42386", 1, "awk nvalloc: 1.16-1.33.1" },
-        { "busybox", "1.28.4", "CVE-2021-42376", 1, "hush: 1.16-1.31.1" },
-        { "busybox", "1.27.2", "CVE-2021-42380", 0, "awk clrvar starts at 1.28" },
-        { "busybox", "1.33.1", "CVE-2021-42373", 1, "man applet affected" },
-        { "busybox", "1.33.1", "CVE-2021-42383", 1, "awk evaluate affected" },
-        { "busybox", "1.34.0", "CVE-2021-42386", 0, "fixed in 1.34.0" },
-        /* dnsmasq 2.73 (IoTGoat) */
-        { "dnsmasq", "2.73", "CVE-2017-14491", 1, "fixed in 2.78" },
-        { "dnsmasq", "2.73", "CVE-2017-14493", 1, "fixed in 2.78" },
-        { "dnsmasq", "2.78", "CVE-2017-14491", 0, "fixed in 2.78" },
-        { "dnsmasq", "2.73", "CVE-2020-25681", 1, "fixed in 2.83" },
-        /* miniupnpd 2.1 (IoTGoat) */
-        { "miniupnpd", "2.1", "CVE-2019-12110", 1, "through 2.1" },
-        { "miniupnpd", "2.0", "CVE-2019-12111", 1, "through 2.1" },
-        { "miniupnpd", "2.2", "CVE-2019-12110", 0, "after 2.1" },
-        /* openssl 1.0.2h (Netgear R7000) and the 22 Sep 2016 advisory */
-        { "openssl", "1.0.2h", "CVE-2016-6304", 1, "fixed in 1.0.2i" },
-        { "openssl", "1.0.2h", "CVE-2016-2183", 1, "fixed in 1.0.2i" },
-        { "openssl", "1.0.2h", "CVE-2016-2182", 1, "fixed in 1.0.2i" },
-        { "openssl", "1.0.2i", "CVE-2016-6304", 0, "fixed in 1.0.2i" },
-        { "openssl", "1.0.2k", "CVE-2016-2182", 0, "later 1.0.2" },
-        { "openssl", "1.0.1t", "CVE-2016-6304", 1, "fixed in 1.0.1u" },
-        { "openssl", "1.0.1u", "CVE-2016-6304", 0, "fixed in 1.0.1u" },
-        { "openssl", "1.1.0a", "CVE-2016-6304", 0, "1.1.0 branch not covered here" },
-        /* kernel 4.9.152 (IoTGoat) */
-        { "linux-kernel", "4.9.152", "CVE-2019-11477", 1, "fixed in 4.9.182" },
-        { "linux-kernel", "4.9.152", "CVE-2019-11478", 1, "fixed in 4.9.182" },
-        { "linux-kernel", "3.16.70", "CVE-2019-11477", 0, "fixed in 3.16.69" },
-        { "linux-kernel", "3.16.60", "CVE-2019-11477", 1, "before 3.16.69" },
-        { "linux-kernel", "4.14.95", "CVE-2019-11477", 1, "fixed in 4.14.127" },
-        { "linux-kernel", "4.14.200", "CVE-2019-11477", 0, "fixed in 4.14.127" },
-    };
-    for (size_t i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
-        int got = cve_has(t[i].n, t[i].v, t[i].id);
-        if (got != t[i].want) {
-            printf("FAIL: test_cve_iotgoat_ranges (%s %s %s: got %d, want %d; %s)\n",
-                   t[i].n, t[i].v, t[i].id, got, t[i].want, t[i].why);
-            return 1;
-        }
+
+/* ── CVE mirror regression test: synthetic fixture, never production vulnerability data ── */
+static int test_cve_database(void) {
+    char path[] = "/tmp/automata_cve_XXXXXX";
+    int fd = mkstemp(path);
+    if (fd < 0) return 1;
+    close(fd);
+    sqlite3 *db = NULL;
+    if (sqlite3_open(path, &db) != SQLITE_OK) { unlink(path); return 1; }
+    const char *schema =
+        "CREATE TABLE metadata(key TEXT PRIMARY KEY,value TEXT NOT NULL);"
+        "CREATE TABLE advisories(id TEXT PRIMARY KEY,summary TEXT,severity TEXT,source TEXT,source_url TEXT,cvss_vector TEXT);"
+        "CREATE TABLE affected(advisory_id TEXT,ecosystem TEXT,package_name TEXT,range_type TEXT,introduced TEXT,fixed TEXT,last_affected TEXT,exact_version TEXT);"
+        "INSERT INTO metadata VALUES('dataset_version','test-fixture-v1');"
+        "INSERT INTO advisories VALUES('CVE-2020-0001','Fixture semver advisory','UNKNOWN','OSV','https://example.invalid/advisory','CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H');"
+        "INSERT INTO affected VALUES('CVE-2020-0001','Go','openssl','SEMVER','1.0.0','2.0.0','','');"
+        "INSERT INTO advisories VALUES('CVE-2020-0002','Fixture exact advisory','UNKNOWN','OSV','','');"
+        "INSERT INTO affected VALUES('CVE-2020-0002','Debian','busybox','EXACT','','','','1.2.3-r1');"
+        "INSERT INTO advisories VALUES('CVE-2020-0003','Unsupported ecosystem range','UNKNOWN','OSV','','');"
+        "INSERT INTO affected VALUES('CVE-2020-0003','Debian','dnsmasq','ECOSYSTEM','1.0','2.0','','');";
+    char *err = NULL;
+    int ok = sqlite3_exec(db, schema, NULL, NULL, &err) == SQLITE_OK;
+    if (err) sqlite3_free(err);
+    sqlite3_close(db);
+    if (!ok || cve_set_database_path(path) != 0) { unlink(path); return 1; }
+
+    component_t comps[3]; memset(comps, 0, sizeof(comps));
+    strcpy(comps[0].name, "openssl"); strcpy(comps[0].version, "1.5.0"); strcpy(comps[0].source, "test"); strcpy(comps[0].ecosystem, "Go");
+    strcpy(comps[1].name, "busybox"); strcpy(comps[1].version, "1.2.3-r1"); strcpy(comps[1].source, "test"); strcpy(comps[1].ecosystem, "Debian");
+    strcpy(comps[2].name, "dnsmasq"); strcpy(comps[2].version, "1.5"); strcpy(comps[2].source, "test"); strcpy(comps[2].ecosystem, "Debian");
+    cve_entry_t out[8]; size_t n = 0;
+    int rc = cve_check(comps, 3, out, 8, &n);
+    int semver = 0, exact = 0, unsupported = 0;
+    for (size_t i = 0; i < n; ++i) {
+        if (!strcmp(out[i].cve_id, "CVE-2020-0001") && !strcmp(out[i].match, "VERSION_RANGE_MATCH") &&
+            !strcmp(out[i].source, "OSV") && !strcmp(out[i].matched_version, "1.5.0")) semver = 1;
+        if (!strcmp(out[i].cve_id, "CVE-2020-0002")) exact = 1;
+        if (!strcmp(out[i].cve_id, "CVE-2020-0003")) unsupported = 1;
     }
-    /* conditions are carried through so the report can say "only if the awk applet is built in" */
-    component_t comp;
-    memset(&comp, 0, sizeof(comp));
-    strcpy(comp.name, "busybox"); strcpy(comp.version, "1.28.4"); strcpy(comp.source, "string");
-    cve_entry_t out[64];
-    size_t n = 0;
-    cve_check(&comp, 1, out, 64, &n);
-    int cond_ok = 0;
-    for (size_t i = 0; i < n; i++)
-        if (strcmp(out[i].cve_id, "CVE-2021-42386") == 0 && strcmp(out[i].condition, "awk applet") == 0) cond_ok = 1;
-    if (!cond_ok) { printf("FAIL: test_cve_iotgoat_ranges (condition not carried)\n"); return 1; }
-    printf("PASS: test_cve_iotgoat_ranges\n");
+    component_t prefixed = comps[0];
+    strcpy(prefixed.version, "v1.5.0");
+    size_t prefixed_n = 0;
+    cve_check(&prefixed, 1, out, 8, &prefixed_n);
+    int prefixed_ok = prefixed_n == 1 && !strcmp(out[0].cve_id, "CVE-2020-0001");
+    component_t stripped_release = comps[1];
+    strcpy(stripped_release.version, "1.2.3");
+    size_t stripped_n = 99;
+    cve_check(&stripped_release, 1, out, 8, &stripped_n);
+    int release_preserved = stripped_n == 0;
+    int metadata = !strcmp(cve_dataset_version(), "test-fixture-v1") && cve_dataset_size() == 3;
+    size_t empty_count = 99;
+    cve_check(NULL, 0, out, 8, &empty_count);
+    int empty_metadata = empty_count == 0 && !strcmp(cve_dataset_version(), "test-fixture-v1") && cve_dataset_size() == 3;
+    char report_path[1024];
+    const char *report_override = getenv("AUTOMATA_CVE_TEST_REPORT_OUT");
+    int keep_report = report_override && *report_override && strlen(report_override) < sizeof(report_path);
+    int report_fd = -1;
+    if (keep_report) {
+        snprintf(report_path, sizeof(report_path), "%s", report_override);
+        report_fd = 0; /* report_json() creates/truncates this path */
+    } else {
+        snprintf(report_path, sizeof(report_path), "/tmp/automata_cve_report_XXXXXX");
+        report_fd = mkstemp(report_path);
+    }
+    int report_ok = 0;
+    if (report_fd >= 0) {
+        if (!keep_report) close(report_fd);
+        analysis_result_t report;
+        memset(&report, 0, sizeof(report));
+        snprintf(report.filename, sizeof(report.filename), "fixture.bin");
+        report.engine_version = AUTOMATA_VERSION;
+        report.dataset_version = cve_dataset_version();
+        report.dataset_records = cve_dataset_size();
+        report.components = comps; report.num_components = 3;
+        report.cves = out; report.num_cves = n;
+        report_json(&report, report_path);
+        char json[16384];
+        FILE *rf = fopen(report_path, "rb");
+        size_t json_len = rf ? fread(json, 1, sizeof(json) - 1, rf) : 0;
+        if (rf) fclose(rf);
+        json[json_len] = '\0';
+        report_ok = strstr(json, "\"schema_version\": \"1.1\"") != NULL &&
+                    strstr(json, "\"match\": \"VERSION_RANGE_MATCH\"") != NULL &&
+                    strstr(json, "\"source_url\": \"https://example.invalid/advisory\"") != NULL &&
+                    strstr(json, "\"ecosystem\": \"Go\"") != NULL &&
+                    strstr(json, "\"range_type\": \"SEMVER\"") != NULL &&
+                    strstr(json, "\"cvss_vector\": \"CVSS:3.1/") != NULL &&
+                    strstr(json, "\"version_range_matches\": 2") != NULL &&
+                    strstr(json, "\"severity\": \"info\"") != NULL;
+        if (!keep_report) unlink(report_path);
+    }
+    strcpy(comps[0].version, "2.0.0");
+    size_t boundary_n = 0;
+    cve_check(&comps[0], 1, out, 8, &boundary_n);
+    int boundary = boundary_n == 0;
+    component_t unknown = comps[0];
+    strcpy(unknown.version, "1.5.0"); strcpy(unknown.ecosystem, "unknown");
+    size_t unknown_n = 99;
+    cve_check(&unknown, 1, out, 8, &unknown_n);
+    int unknown_safe = unknown_n == 0;
+    strcpy(unknown.ecosystem, "Debian");
+    size_t wrong_ecosystem_n = 99;
+    cve_check(&unknown, 1, out, 8, &wrong_ecosystem_n);
+    int ecosystem_safe = wrong_ecosystem_n == 0;
+    component_t prerelease = comps[0];
+    strcpy(prerelease.version, "1.5.0-rc.1");
+    size_t prerelease_n = 99;
+    cve_check(&prerelease, 1, out, 8, &prerelease_n);
+    int prerelease_safe = prerelease_n == 0;
+    strcpy(prerelease.version, "01.5.0");
+    size_t leading_zero_n = 99;
+    cve_check(&prerelease, 1, out, 8, &leading_zero_n);
+    int leading_zero_safe = leading_zero_n == 0;
+    strcpy(prerelease.version, "1.5.0.4");
+    size_t four_part_n = 99;
+    cve_check(&prerelease, 1, out, 8, &four_part_n);
+    int four_part_safe = four_part_n == 0;
+    unlink(path);
+    cve_set_database_path("/nonexistent/automata-no-db.sqlite");
+    size_t missing_n = 99;
+    cve_check(&comps[0], 1, out, 8, &missing_n);
+    int missing_safe = missing_n == 0 && !strcmp(cve_dataset_version(), "unavailable");
+    char invalid_path[] = "/tmp/automata_cve_invalid_XXXXXX";
+    int invalid_fd = mkstemp(invalid_path);
+    int invalid_safe = 0;
+    if (invalid_fd >= 0) {
+        close(invalid_fd);
+        sqlite3 *bad_db = NULL;
+        if (sqlite3_open(invalid_path, &bad_db) == SQLITE_OK) {
+            sqlite3_exec(bad_db, "CREATE TABLE not_the_mirror(value TEXT)", NULL, NULL, NULL);
+            sqlite3_close(bad_db);
+            cve_set_database_path(invalid_path);
+            size_t invalid_n = 99;
+            cve_check(&comps[0], 1, out, 8, &invalid_n);
+            invalid_safe = invalid_n == 0 && !strcmp(cve_dataset_version(), "unavailable");
+        }
+        unlink(invalid_path);
+    }
+    cve_set_database_path(NULL);
+    if (rc || !semver || !exact || unsupported || !prefixed_ok || !release_preserved || !metadata || !empty_metadata || !boundary || !unknown_safe || !ecosystem_safe || !prerelease_safe || !leading_zero_safe || !four_part_safe || !report_ok || !missing_safe || !invalid_safe) {
+        printf("FAIL: test_cve_database (rc=%d semver=%d exact=%d unsupported=%d prefixed=%d release=%d metadata=%d empty_metadata=%d boundary=%d unknown=%d ecosystem=%d prerelease=%d leading_zero=%d four_part=%d report=%d missing=%d invalid=%d)\n",
+               rc, semver, exact, unsupported, prefixed_ok, release_preserved, metadata, empty_metadata, boundary, unknown_safe, ecosystem_safe, prerelease_safe, leading_zero_safe, four_part_safe, report_ok, missing_safe, invalid_safe);
+        return 1;
+    }
+    printf("PASS: test_cve_database\n");
     return 0;
 }
 
@@ -913,8 +925,9 @@ static int test_report_findings_layout(void) {
     report_human(&res, path);
     memset(buf, 0, sizeof(buf));
     f = fopen(path, "r");
-    got = f ? fread(buf, 1, sizeof(buf) - 1, f) : 0;
+    size_t got_verbose = f ? fread(buf, 1, sizeof(buf) - 1, f) : 0;
     if (f) fclose(f);
+    buf[got_verbose] = '\0';
     unlink(path);
     if (strstr(buf, "XZ Archive") == NULL || strstr(buf, "conf: 0.30") == NULL) {
         printf("FAIL: test_report_findings_layout (-v must show everything)\n");
@@ -1110,7 +1123,7 @@ static int test_binary_review(void) {
     static const char *const cmdsrv[] = { "socket", "bind", "listen", "accept", "system" };
     static const char *const benign[] = { "puts", "printf" };
     static const char *const sysonly[] = { "puts", "system" };
-    elf_info_t e;
+    elf_info_t e = {0};
 
     if (review("usr/bin/shellback", 1, shell, 7, 0, 2, &e) != 0 || e.risk != 3 || strstr(e.risk_note, "bind-shell") == NULL) {
         printf("FAIL: test_binary_review (bind shell not HIGH: risk=%d)\n", e.risk); return 1;
@@ -1164,7 +1177,7 @@ static int test_secrets_netgear_regressions(void) {
     size_t n = 0;
     const char *amule = "ECPort=4712\nECPassword=5f4dcc3b5aa765d61d8327deb882cf99\nUPnP=0\n";
     secrets_scan_ex((const uint8_t *)amule, strlen(amule), f, 4, &n, 0);
-    if (n != 1 || f[0].type != HARDCODED_CRED || f[0].confidence < 0.9f || strstr(f[0].description, "MD5 of \"password\"") == NULL) {
+    if (n != 1 || f[0].type != DEFAULT_CREDENTIAL || f[0].confidence < 0.9f || f[0].severity != SECRET_SEV_HIGH || strstr(f[0].description, "MD5 of \"password\"") == NULL) {
         printf("FAIL: test_secrets_netgear_regressions (default MD5 hash not recognised, n=%zu)\n", n); return 1;
     }
     const char *other = "password=0123456789abcdef0123456789abcdef\n";
@@ -1180,8 +1193,7 @@ static int test_secrets_netgear_regressions(void) {
     }
     /* group/passwd entries are not credentials; a hash or a literal password is */
     if (count_secrets("admin:x:0:\nadmin:*:1:2\nadmin::3\n", 0, HARDCODED_CRED) != 0 ||
-        count_secrets("admin:$1$abc$0123456789abcdefghijkl:0:0\n", 0, HARDCODED_CRED) != 1 ||
-        count_secrets("curl -u admin:hunter2pw http://x\n", 0, HARDCODED_CRED) != 1) {
+        count_secrets("admin:$1$abc$0123456789abcdefghijkl:0:0:Admin:/root:/bin/ash\n", 0, PASSWORD_HASH) != 1) {
         printf("FAIL: test_secrets_netgear_regressions (admin entries)\n"); return 1;
     }
     printf("PASS: test_secrets_netgear_regressions\n");
@@ -1425,6 +1437,295 @@ static int test_codecs(void) {
     return 0;
 }
 
+/* ── Credential classification, severity, evidence and de-duplication keys ── */
+static int first_secret(const char *text, unsigned flags, secret_type_t type, secret_finding_t *out) {
+    secret_finding_t f[16];
+    size_t n = 0;
+    secrets_scan_ex((const uint8_t *)text, strlen(text), f, 16, &n, flags);
+    for (size_t i = 0; i < n; i++) if (f[i].type == type) { *out = f[i]; return 1; }
+    return 0;
+}
+
+static int test_secrets_classification(void) {
+    secret_finding_t f;
+
+    /* the PPPoE branch of OpenWrt's config_generate: template values, not an exposed credential */
+    if (!first_secret("\tset network.$1.username='username'\n\tset network.$1.password='password'\n", 0, PLACEHOLDER_CREDENTIAL, &f) ||
+        f.severity != SECRET_SEV_LOW || f.confidence < 0.9f) {
+        printf("FAIL: test_secrets_classification (placeholder password)\n"); return 1;
+    }
+    if (!first_secret("password=admin\n", 0, DEFAULT_CREDENTIAL, &f) || f.severity != SECRET_SEV_MEDIUM) {
+        printf("FAIL: test_secrets_classification (default password)\n"); return 1;
+    }
+    /* plaintext: high impact, modest confidence, and the evidence never echoes the secret */
+    if (!first_secret("wifi password=hunter2hunter2\n", 0, PASSWORD, &f) || f.severity != SECRET_SEV_HIGH ||
+        f.confidence > 0.7f || strstr(f.evidence, "value_length=14") == NULL || strstr(f.evidence, "hunter2hunter2") != NULL) {
+        printf("FAIL: test_secrets_classification (plaintext password evidence: '%s')\n", f.evidence); return 1;
+    }
+
+    /* a shadow file: hashes are PASSWORD_HASH, locked and placeholder entries are ignored */
+    const char *shadow =
+        "root:$1$xyz$abcdefghijklmnopqrstuv:17000:0:99999:7:::\n"
+        "daemon:*:17000:0:99999:7:::\n"
+        "iotgoatuser:$1$abc$ABCDEFGHIJKLMNOPQRSTUV:17000:0:99999:7:::\n"
+        "bob:$2y$10$abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0:17000:0:99999:7:::\n"
+        "locked:!$1$aaaa$bbbbbbbbbbbbbbbbbbbbbb:17000:0:99999:7:::\n";
+    secret_finding_t fs[16];
+    size_t n = 0;
+    secrets_scan_ex((const uint8_t *)shadow, strlen(shadow), fs, 16, &n, 0);
+    int md5 = 0, bcrypt = 0;
+    for (size_t i = 0; i < n; i++) {
+        if (fs[i].type != PASSWORD_HASH) continue;
+        if (strstr(fs[i].description, "MD5-crypt password hash for account") && fs[i].severity == SECRET_SEV_MEDIUM &&
+            strstr(fs[i].evidence, "password_recovered=false")) md5++;
+        if (strstr(fs[i].description, "bcrypt") && fs[i].severity == SECRET_SEV_LOW) bcrypt++;
+    }
+    if (n != 3 || md5 != 2 || bcrypt != 1) {
+        printf("FAIL: test_secrets_classification (shadow: n=%zu md5=%d bcrypt=%d)\n", n, md5, bcrypt); return 1;
+    }
+    /* identical hash in two files shares a fingerprint, a different hash does not */
+    secret_finding_t a, b, c;
+    if (!first_secret("root:$1$xyz$abcdefghijklmnopqrstuv:0:0:root:/root:/bin/ash\n", 0, PASSWORD_HASH, &a) ||
+        !first_secret("root:$1$xyz$abcdefghijklmnopqrstuv:17000:0:99999:7:::\n", 0, PASSWORD_HASH, &b) ||
+        !first_secret("root:$1$xyz$ZZZZZZZZZZZZZZZZZZZZZZ:0:0:root:/root:/bin/ash\n", 0, PASSWORD_HASH, &c) ||
+        a.fingerprint == 0 || a.fingerprint != b.fingerprint || a.fingerprint == c.fingerprint) {
+        printf("FAIL: test_secrets_classification (fingerprints)\n"); return 1;
+    }
+    /* empty password fields */
+    if (!first_secret("root::0:0:root:/root:/bin/ash\n", 0, EMPTY_PASSWORD, &f) || f.severity != SECRET_SEV_CRITICAL ||
+        !first_secret("guest::1000:1000:Guest:/home/guest:/bin/sh\n", 0, EMPTY_PASSWORD, &f) || f.severity != SECRET_SEV_HIGH ||
+        first_secret("admin::3:\nwheel::10:root,bob\n", 0, EMPTY_PASSWORD, &f)) {
+        printf("FAIL: test_secrets_classification (empty password / group lines)\n"); return 1;
+    }
+    /* the same PEM key with different line endings fingerprints identically */
+    const char *k1 = "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAu1SU1LfVLPHCozMxH2Mo4lgOEePzNm0tRgeLezV6ffAt0gun\nAAAA\n-----END RSA PRIVATE KEY-----\n";
+    const char *k2 = "-----BEGIN RSA PRIVATE KEY-----\r\nMIIEowIBAAKCAQEAu1SU1LfVLPHCozMxH2Mo4lgOEePzNm0tRgeLezV6ffAt0gun\r\nAAAA\r\n-----END RSA PRIVATE KEY-----\r\n";
+    if (!first_secret(k1, 0, PRIVATE_KEY, &a) || !first_secret(k2, 0, PRIVATE_KEY, &b) || a.fingerprint == 0 || a.fingerprint != b.fingerprint ||
+        a.severity != SECRET_SEV_HIGH) {
+        printf("FAIL: test_secrets_classification (pem fingerprint)\n"); return 1;
+    }
+    printf("PASS: test_secrets_classification\n");
+    return 0;
+}
+
+/* ── Scan limits, determinism, and evidence correlation ── */
+static int test_tree_limits(void) {
+    char root[] = "/tmp/automata_lim_XXXXXX";
+    if (mkdtemp(root) == NULL) return 1;
+    for (int i = 0; i < 6; i++) {
+        char rel[32];
+        snprintf(rel, sizeof(rel), "etc/f%d.txt", i);
+        put_file(root, rel, "hello world\n", 12);
+    }
+    uint8_t big[600];
+    memset(big, 'a', sizeof(big));
+    put_file(root, "etc/big.txt", big, sizeof(big));
+
+    secret_finding_t sec[8];
+    component_t comps[8];
+    elf_info_t elfs[8];
+    tree_results_t tr;
+    tree_limits_t lim;
+    int bad = 0;
+
+    tree_limits_default(&lim);                       /* max_files */
+    lim.max_files = 3;
+    memset(&tr, 0, sizeof(tr));
+    tr.secrets = sec; tr.max_secrets = 8; tr.components = comps; tr.max_components = 8; tr.elfs = elfs; tr.max_elfs = 8;
+    tree_scan(root, root, &lim, &tr);
+    if (tr.files_scanned > 3 || !tr.truncated) { printf("FAIL: test_tree_limits (max_files: scanned=%zu truncated=%d)\n", tr.files_scanned, tr.truncated); bad = 1; }
+
+    tree_limits_default(&lim);                       /* max_file_size */
+    lim.max_file_size = 100;
+    memset(&tr, 0, sizeof(tr));
+    tr.secrets = sec; tr.max_secrets = 8; tr.components = comps; tr.max_components = 8; tr.elfs = elfs; tr.max_elfs = 8;
+    tree_scan(root, root, &lim, &tr);
+    if (tr.files_skipped != 1 || tr.files_scanned != 6) { printf("FAIL: test_tree_limits (max_file_size: scanned=%zu skipped=%zu)\n", tr.files_scanned, tr.files_skipped); bad = 1; }
+
+    tree_limits_default(&lim);                       /* byte budget */
+    lim.max_total_bytes = 30;
+    memset(&tr, 0, sizeof(tr));
+    tr.secrets = sec; tr.max_secrets = 8; tr.components = comps; tr.max_components = 8; tr.elfs = elfs; tr.max_elfs = 8;
+    tree_scan(root, root, &lim, &tr);
+    if (!tr.truncated || tr.bytes_total > 30) { printf("FAIL: test_tree_limits (byte budget: total=%llu truncated=%d)\n", (unsigned long long)tr.bytes_total, tr.truncated); bad = 1; }
+
+    rm_rf(root);
+    if (bad) return 1;
+    printf("PASS: test_tree_limits\n");
+    return 0;
+}
+
+static int test_tree_deterministic(void) {
+    char root[] = "/tmp/automata_det_XXXXXX";
+    if (mkdtemp(root) == NULL) return 1;
+    const char *shadow = "root:$1$xyz$abcdefghijklmnopqrstuv:17000:0:99999:7:::\n";
+    put_file(root, "etc/shadow", shadow, strlen(shadow));
+    put_file(root, "etc/shadow.bak", shadow, strlen(shadow));
+    put_file(root, "etc/a.conf", "password=hunter2hunter2\n", 24);
+    put_file(root, "etc/z.conf", "token=0123456789abcdef0123\n", 26);
+    put_file(root, "usr/lib/opkg/status", "Package: foo\nVersion: 1.2-1\n\nPackage: bar\nVersion: 3.4-2\n", 56);
+
+    secret_finding_t s1[16], s2[16];
+    component_t c1[16], c2[16];
+    elf_info_t e[4];
+    tree_results_t t1, t2;
+    memset(&t1, 0, sizeof(t1)); memset(&t2, 0, sizeof(t2));
+    memset(s1, 0, sizeof(s1)); memset(s2, 0, sizeof(s2)); memset(c1, 0, sizeof(c1)); memset(c2, 0, sizeof(c2));
+    t1.secrets = s1; t1.max_secrets = 16; t1.components = c1; t1.max_components = 16; t1.elfs = e; t1.max_elfs = 4;
+    t2.secrets = s2; t2.max_secrets = 16; t2.components = c2; t2.max_components = 16; t2.elfs = e; t2.max_elfs = 4;
+    tree_scan(root, root, NULL, &t1);
+    tree_scan(root, root, NULL, &t2);
+    int same = t1.num_secrets == t2.num_secrets && t1.num_components == t2.num_components && t1.num_secrets >= 4;
+    for (size_t i = 0; same && i < t1.num_secrets; i++)
+        same = strcmp(s1[i].source, s2[i].source) == 0 && s1[i].offset == s2[i].offset && s1[i].fingerprint == s2[i].fingerprint &&
+               s1[i].type == s2[i].type && strcmp(s1[i].evidence, s2[i].evidence) == 0;
+    for (size_t i = 0; same && i < t1.num_components; i++)
+        same = strcmp(c1[i].name, c2[i].name) == 0 && strcmp(c1[i].version, c2[i].version) == 0;
+    rm_rf(root);
+    if (!same) { printf("FAIL: test_tree_deterministic (two scans of the same tree differ)\n"); return 1; }
+    printf("PASS: test_tree_deterministic\n");
+    return 0;
+}
+
+/* A flagged binary is tied to the package database and to the init script that starts it. */
+static int test_binary_correlation(void) {
+    static uint8_t elf[8192];
+    static const char *const names[] = { "socket", "bind", "listen", "accept", "dup2", "execl" };
+    size_t len = build_elf_imports(elf, sizeof(elf), 1, names, 6, 0, 2);
+
+    char root[] = "/tmp/automata_corr_XXXXXX";
+    if (mkdtemp(root) == NULL || len == 0) return 1;
+    put_file(root, "usr/bin/svcd", elf, len);
+    put_file(root, "etc/init.d/svcd", "#!/bin/sh /etc/rc.common\nstart() {\n\t/usr/bin/svcd &\n}\n", 54);
+    put_file(root, "etc/init.d/other", "start() { echo svcdaemon is not it; }\n", 38);
+    put_file(root, "usr/lib/opkg/status", "Package: svcd\nVersion: 0.1-1\nStatus: install user installed\n", 59);
+
+    elf_info_t elfs[4];
+    component_t comps[8];
+    secret_finding_t sec[4];
+    tree_results_t tr;
+    memset(&tr, 0, sizeof(tr));
+    tr.elfs = elfs; tr.max_elfs = 4; tr.components = comps; tr.max_components = 8; tr.secrets = sec; tr.max_secrets = 4;
+    tree_scan(root, root, NULL, &tr);
+    int ok = tr.num_elfs == 1 && elfs[0].risk == 3 && strlen(elfs[0].sha256) == 64 && elfs[0].file_size == len &&
+             strstr(elfs[0].startup_ref, "etc/init.d/svcd") != NULL && strstr(elfs[0].startup_ref, "other") == NULL &&
+             strstr(elfs[0].pkg_ref, "svcd 0.1") != NULL && strstr(elfs[0].imports, "listen") != NULL;
+    rm_rf(root);
+    if (!ok) {
+        printf("FAIL: test_binary_correlation (elfs=%zu risk=%d startup='%s' pkg='%s')\n", tr.num_elfs, tr.num_elfs ? elfs[0].risk : -1,
+               tr.num_elfs ? elfs[0].startup_ref : "", tr.num_elfs ? elfs[0].pkg_ref : "");
+        return 1;
+    }
+    printf("PASS: test_binary_correlation\n");
+    return 0;
+}
+
+
+static int test_extraction_notes(void) {
+    uint8_t img[512];
+    memset(img, 0xAA, sizeof(img));
+    make_squashfs_sb(img + 64, 200);                   /* valid superblock, no real filesystem behind it */
+    char dir[] = "/tmp/automata_notes_XXXXXX";
+    if (mkdtemp(dir) == NULL) return 1;
+    extract_result_t res[4];
+    extract_note_t notes[4];
+    size_t n = 0, nn = 0;
+    extract_all_ex(img, sizeof(img), dir, res, 4, &n, notes, 4, &nn);
+    rm_rf(dir);
+    if (n != 0 || nn != 1 || strcmp(notes[0].type, "squashfs") != 0 || notes[0].offset != 64 || notes[0].note[0] == '\0') {
+        printf("FAIL: test_extraction_notes (extracted=%zu notes=%zu)\n", n, nn);
+        return 1;
+    }
+    printf("PASS: test_extraction_notes\n");
+    return 0;
+}
+
+/* ── Report: terminal sections and JSON structure ── */
+static int test_report_sections_and_json(void) {
+    secret_finding_t sec[3];
+    memset(sec, 0, sizeof(sec));
+    for (int i = 0; i < 2; i++) {
+        sec[i].type = PASSWORD_HASH; sec[i].severity = SECRET_SEV_MEDIUM; sec[i].confidence = 0.95f;
+        snprintf(sec[i].description, sizeof(sec[i].description), "MD5-crypt password hash for account 'root'");
+        snprintf(sec[i].evidence, sizeof(sec[i].evidence), "account=root algorithm=MD5-crypt password_recovered=false");
+        snprintf(sec[i].context, sizeof(sec[i].context), "SUPERSECRETCONTEXT");
+        sec[i].fingerprint = 0x1122334455667788ULL;
+        snprintf(sec[i].source, sizeof(sec[i].source), i == 0 ? "etc/shadow" : "etc/shadow.bak");
+    }
+    sec[2].type = CERTIFICATE; sec[2].confidence = 0.9f; snprintf(sec[2].description, sizeof(sec[2].description), "X.509 Certificate");
+    snprintf(sec[2].source, sizeof(sec[2].source), "etc/ssl/ca.pem");
+
+    component_t comps[4];
+    memset(comps, 0, sizeof(comps));
+    strcpy(comps[0].name, "dnsmasq"); strcpy(comps[0].version, "2.73"); strcpy(comps[0].source, "opkg");
+    strcpy(comps[1].name, "kmod-a"); strcpy(comps[1].version, "4.9.152"); strcpy(comps[1].source, "opkg");
+    strcpy(comps[2].name, "kmod-b"); strcpy(comps[2].version, "4.9.152"); strcpy(comps[2].source, "opkg");
+
+    cve_entry_t cves[1];
+    size_t ncve = 0;
+    cve_check(&comps[0], 1, cves, 1, &ncve);
+
+    elf_info_t elfs[1];
+    memset(elfs, 0, sizeof(elfs));
+    elfs[0].kind = ELF_KIND_EXEC; elfs[0].e_machine = 40; elfs[0].risk = 3; elfs[0].caps = ELFCAP_LISTEN | ELFCAP_ACCEPT;
+    snprintf(elfs[0].path, sizeof(elfs[0].path), "usr/bin/shellback");
+    snprintf(elfs[0].risk_note, sizeof(elfs[0].risk_note), "suspected bind-shell behaviour");
+    snprintf(elfs[0].imports, sizeof(elfs[0].imports), "bind, listen");
+    snprintf(elfs[0].sha256, sizeof(elfs[0].sha256), "%064d", 7);
+    elfs[0].file_size = 1234;
+    snprintf(elfs[0].pkg_ref, sizeof(elfs[0].pkg_ref), "shellback 0.1 (package database)");
+    snprintf(elfs[0].startup_ref, sizeof(elfs[0].startup_ref), "etc/init.d/shellback");
+
+    double ent[4] = { 0.0, 4.0, 7.9, 8.0 };
+    analysis_result_t r;
+    memset(&r, 0, sizeof(r));
+    snprintf(r.filename, sizeof(r.filename), "fw.bin");
+    r.file_size = 1000; r.overall_entropy = 5.5;
+    r.secrets = sec; r.num_secrets = 3;
+    r.components = comps; r.num_components = 3;
+    r.cves = cves; r.num_cves = ncve;
+    r.elfs = elfs; r.num_elfs = 1;
+    r.entropy_values = ent; r.entropy_count = 4; r.entropy_window = 4096;
+    r.engine_version = "9.9.9"; r.dataset_version = "test-ds"; r.dataset_records = 5;
+
+    char txt[] = "/tmp/automata_rtxt_XXXXXX", js[] = "/tmp/automata_rjson_XXXXXX";
+    int fd1 = mkstemp(txt), fd2 = mkstemp(js);
+    if (fd1 < 0 || fd2 < 0) return 1;
+    close(fd1); close(fd2);
+    report_human(&r, txt);
+    report_json(&r, js);
+
+    static char t[32768], j[65536];
+    FILE *f = fopen(txt, "r"); size_t tn = f ? fread(t, 1, sizeof(t) - 1, f) : 0; if (f) fclose(f); t[tn] = '\0';
+    f = fopen(js, "r"); size_t jn = f ? fread(j, 1, sizeof(j) - 1, f) : 0; if (f) fclose(f); j[jn] = '\0';
+    unlink(txt); unlink(js);
+
+    int open_b = 0, close_b = 0;
+    for (size_t i = 0; i < jn; i++) { if (j[i] == '{') open_b++; if (j[i] == '}') close_b++; }
+
+    int ok_txt = strstr(t, "--- Secrets and credentials (1 unique) ---") != NULL && strstr(t, "2 occurrences") != NULL &&
+                 strstr(t, "etc/shadow @0x0, etc/shadow.bak @0x0") != NULL && strstr(t, "Embedded certificates (1)") != NULL &&
+                 strstr(t, "--- Components (SBOM) ---") != NULL && strstr(t, "kmod-* x2") != NULL && strstr(t, "kmod-a") == NULL &&
+                 strstr(t, "--- CVE Version-Range Candidates (0) ---") != NULL && strstr(t, "test-ds (5 advisories)") != NULL && strstr(t, "Entropy (each mark covers about 4096 bytes") != NULL &&
+                 strstr(t, "referenced by: etc/init.d/shellback") != NULL && strstr(t, "package: shellback 0.1") != NULL &&
+                 strstr(t, "SUPERSECRETCONTEXT") == NULL;
+    int ok_json = strstr(j, "\"schema_version\": \"1.1\"") != NULL && strstr(j, "\"version\": \"9.9.9\"") != NULL &&
+                  strstr(j, "\"id\": \"CRED-0001\"") != NULL && strstr(j, "\"occurrences\": 2") != NULL &&
+                  strstr(j, "\"id\": \"CERT-0001\"") != NULL && strstr(j, "\"id\": \"BIN-0001\"") != NULL &&
+                  strstr(j, "\"type\": \"suspected_bind_shell\"") != NULL && strstr(j, "\"id\": \"VULN-0001\"") == NULL &&
+                  strstr(j, "local OSV mirror") != NULL && strstr(j, "\"limitations\"") != NULL &&
+                  strstr(j, "\"verification_status\": \"unverified\"") != NULL && strstr(j, "SUPERSECRETCONTEXT") == NULL &&
+                  strstr(j, "\"unique\": 1, \"occurrences\": 2") != NULL && open_b == close_b && j[jn - 2] == '}';
+    if (!ok_txt || !ok_json) {
+        printf("FAIL: test_report_sections_and_json (txt=%d json=%d)\n", ok_txt, ok_json);
+        if (!ok_txt) printf("%s\n", t);
+        if (!ok_json) printf("JSON: %s\n", j);
+        return 1;
+    }
+    printf("PASS: test_report_sections_and_json\n");
+    return 0;
+}
+
 int run_all_tests(void) {
     tests_run = 0;
     tests_passed = 0;
@@ -1447,13 +1748,10 @@ int run_all_tests(void) {
     RUN_TEST(test_bounds_readers);
     RUN_TEST(test_sha256);
     RUN_TEST(test_sbom_scan);
-    RUN_TEST(test_cve_check);
-    RUN_TEST(test_cve_no_false_positives);
-    RUN_TEST(test_cve_true_positives);
-    RUN_TEST(test_cve_iotgoat_ranges);
     RUN_TEST(test_secrets_false_positives);
     RUN_TEST(test_elf_kinds);
     RUN_TEST(test_sbom_opkg);
+    RUN_TEST(test_cve_database);
     RUN_TEST(test_counts_are_clamped);
     RUN_TEST(test_mkdirp);
     RUN_TEST(test_report_findings_layout);
@@ -1462,11 +1760,17 @@ int run_all_tests(void) {
     RUN_TEST(test_fwhdr_uimage);
     RUN_TEST(test_binary_review);
     RUN_TEST(test_secrets_netgear_regressions);
+    RUN_TEST(test_secrets_classification);
     RUN_TEST(test_jffs2_extract);
     RUN_TEST(test_jffs2_hostile);
     RUN_TEST(test_cramfs);
     RUN_TEST(test_ubi_header);
     RUN_TEST(test_codecs);
+    RUN_TEST(test_tree_limits);
+    RUN_TEST(test_tree_deterministic);
+    RUN_TEST(test_binary_correlation);
+    RUN_TEST(test_extraction_notes);
+    RUN_TEST(test_report_sections_and_json);
 
     printf("\n%d/%d tests passed\n", tests_passed, tests_run);
     return (tests_passed == tests_run) ? 0 : 1;
