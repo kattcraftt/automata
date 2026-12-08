@@ -45,11 +45,24 @@ typedef struct {
 
     size_t num_strings;
     double analysis_time_secs;
+
+    const extract_note_t *notes;   /* containers that were detected but could not be unpacked, with the reason */
+    size_t num_notes;
+    const double *entropy_values;  /* per-window entropy (bits per byte) for the sparkline */
+    size_t entropy_count;
+    size_t entropy_window;         /* bytes per window */
+
+    const char *engine_version;    /* recorded in JSON so a report can be tied to the code and data that produced it */
+    const char *dataset_version;   /* local mirrored vulnerability dataset revision */
+    size_t dataset_records;
 } analysis_result_t;
 
 /* Untrusted strings (paths from firmware) must never reach the terminal or JSON raw. */
 void report_print_safe(FILE *f, const char *s);   /* control chars -> '?' */
 void report_json_string(FILE *f, const char *s);  /* quoted, escaped JSON string */
+
+/* True when two secret findings are the same value (same fingerprint) or, without one, the same description in the same file. */
+int report_same_secret(const secret_finding_t *a, const secret_finding_t *b);
 
 void report_json(const analysis_result_t *result, const char *out_path);
 void report_human(const analysis_result_t *result, const char *out_path);
