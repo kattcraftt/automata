@@ -2,7 +2,7 @@
 #ifndef AUTOMATA_H
 #define AUTOMATA_H
 
-#define AUTOMATA_VERSION "0.2.0"
+#define AUTOMATA_VERSION "0.2.3"
 
 #include "automata/util.h"
 #include "automata/entropy.h"

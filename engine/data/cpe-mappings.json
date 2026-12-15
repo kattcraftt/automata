@@ -1,0 +1,23 @@
+[
+  {
+    "package_name": "openssl",
+    "ecosystem": "OpenWrt",
+    "cpe23_uri": "cpe:2.3:a:openssl:openssl:*:*:*:*:*:*:*:*",
+    "mapping_source": "NVD CPE Dictionary",
+    "evidence_url": "https://nvd.nist.gov/products/cpe/detail/6ffb0e8b-96dd-4965-968d-fbacda229444"
+  },
+  {
+    "package_name": "busybox",
+    "ecosystem": "OpenWrt",
+    "cpe23_uri": "cpe:2.3:a:busybox:busybox:*:*:*:*:*:*:*:*",
+    "mapping_source": "NVD CPE Dictionary",
+    "evidence_url": "https://nvd.nist.gov/products/cpe/detail/2cb289dc-9709-4763-8cdf-0082a941bce7"
+  },
+  {
+    "package_name": "linux-kernel",
+    "ecosystem": "OpenWrt",
+    "cpe23_uri": "cpe:2.3:o:linux:linux_kernel:*:*:*:*:*:*:*:*",
+    "mapping_source": "NVD CPE Dictionary",
+    "evidence_url": "https://nvd.nist.gov/products/cpe/detail/1673723"
+  }
+]
