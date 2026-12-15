@@ -88,11 +88,11 @@ static int is_finding_exec(const elf_info_t *e) {
     return e->kind == ELF_KIND_EXEC || e->kind == ELF_KIND_PIE;
 }
 
-void report_json(const analysis_result_t *r, const char *out_path) {
+int report_json(const analysis_result_t *r, const char *out_path) {
     FILE *f = stdout;
     if (out_path) {
         f = fopen(out_path, "w");
-        if (!f) { fprintf(stderr, "Error: cannot write %s\n", out_path); return; }
+        if (!f) { fprintf(stderr, "Error: cannot write %s\n", out_path); return -1; }
     }
 
     char hex[65];
@@ -469,5 +469,6 @@ void report_json(const analysis_result_t *r, const char *out_path) {
     if (r->num_notes > 0) fputs(",\n    \"Some detected containers could not be unpacked; see extraction.notes.\"", f);
     fputs("\n  ]\n}\n", f);
 
-    if (f != stdout) fclose(f);
+    if (f != stdout && fclose(f) != 0) return -1;
+    return 0;
 }

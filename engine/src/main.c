@@ -23,7 +23,7 @@ static void print_usage(const char *prog) {
     printf("Usage: %s <firmware> [options]\n", prog);
     printf("       %s <command> [arguments]\n\n", prog);
     printf("Firmware analysis:\n");
-    printf("  %s <file> [-j] [-e] [-r] [-v] [-q] [-o DIR] [--report-dir DIR]\n", prog);
+    printf("  %s <file> [options]\n", prog);
     printf("\nCommands:\n");
     printf("  test                                       Run self-tests\n");
     printf("  extract <file> [-o DIR] [-r]               Extract only\n");
@@ -31,15 +31,26 @@ static void print_usage(const char *prog) {
     printf("  version                                    Version\n");
     printf("  help                                       Help\n\n");
     printf("Options:\n");
-    printf("  -j          JSON output\n");
+    printf("  -j, --json         Write complete JSON to stdout\n");
+    printf("  -v, --verbose      Show every report section in detail\n");
+    printf("  --all              Show every report section\n");
+    printf("  --headers, -headers       Show firmware/image headers\n");
+    printf("  --signatures, -signatures Show signature findings\n");
+    printf("  --elf, -elf               Show ELF analysis and hardening\n");
+    printf("  --binary-review, -binary-review  Show executable behavior review\n");
+    printf("  --secrets, -secrets         Show credentials and embedded certificates\n");
+    printf("  --sbom, -sbom               Show detected software components\n");
+    printf("  --cves, -cves               Show CVE correlation candidates\n");
+    printf("  --entropy, -entropy         Show entropy map\n");
+    printf("  --extractions, -extractions Show extraction results\n");
     printf("  -e          Extract found compressed regions\n");
     printf("  -r, --recursive  Recursively unpack archives found inside extracted files (implies -e)\n");
-    printf("  -v, --verbose    Verbose output\n");
     printf("  -o DIR      Output directory (default: <file>.extracted/)\n");
     printf("  -q          Quiet: do not print the report to the terminal (use with the options below)\n");
     printf("  --report-dir DIR   Write both complete reports under DIR (relative to the firmware directory)\n");
-    printf("  --txt FILE         Write the complete text report to FILE\n");
-    printf("  --json-out FILE    Write the JSON report to FILE\n");
+    printf("  --output FILE      Write a report; .json selects JSON, otherwise text\n");
+    printf("  --txt FILE         Write the complete text report to FILE (alias)\n");
+    printf("  --json-out FILE    Write the complete JSON report to FILE (alias)\n");
     printf("  -h, --help         Show this help\n");
     printf("Environment:\n");
     printf("  AUTOMATA_CVE_DB  Local SQLite OSV mirror (default: ~/.local/share/automata/vulnerabilities.db)\n");
@@ -68,13 +79,35 @@ static int cmd_firmware(int argc, char **argv) {
     int verbose = 0;
     const char *outdir = NULL;
     const char *input_file = NULL;
-    const char *report_dir = NULL, *txt_path = NULL, *json_path = NULL;
+    const char *report_dir = NULL, *txt_path = NULL, *json_path = NULL, *output_path = NULL;
+    unsigned int selected_sections = 0;
+    int explicit_sections = 0;
     int quiet = 0;
 
     /* ── Parse CLI arguments ── */
     for (int i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "-j") == 0) {
+        if (strcmp(argv[i], "-j") == 0 || strcmp(argv[i], "--json") == 0) {
             json_mode = 1;
+        } else if (strcmp(argv[i], "--all") == 0) {
+            selected_sections = REPORT_SECTION_ALL; explicit_sections = 1;
+        } else if ((strcmp(argv[i], "--headers") == 0 || strcmp(argv[i], "-headers") == 0)) {
+            selected_sections |= REPORT_SECTION_HEADERS; explicit_sections = 1;
+        } else if ((strcmp(argv[i], "--signatures") == 0 || strcmp(argv[i], "-signatures") == 0)) {
+            selected_sections |= REPORT_SECTION_SIGNATURES; explicit_sections = 1;
+        } else if ((strcmp(argv[i], "--extractions") == 0 || strcmp(argv[i], "-extractions") == 0)) {
+            selected_sections |= REPORT_SECTION_EXTRACTIONS; explicit_sections = 1;
+        } else if ((strcmp(argv[i], "--elf") == 0 || strcmp(argv[i], "-elf") == 0)) {
+            selected_sections |= REPORT_SECTION_ELF; explicit_sections = 1;
+        } else if ((strcmp(argv[i], "--binary-review") == 0 || strcmp(argv[i], "-binary-review") == 0)) {
+            selected_sections |= REPORT_SECTION_BINARY_REVIEW; explicit_sections = 1;
+        } else if ((strcmp(argv[i], "--secrets") == 0 || strcmp(argv[i], "-secrets") == 0)) {
+            selected_sections |= REPORT_SECTION_SECRETS; explicit_sections = 1;
+        } else if ((strcmp(argv[i], "--entropy") == 0 || strcmp(argv[i], "-entropy") == 0)) {
+            selected_sections |= REPORT_SECTION_ENTROPY; explicit_sections = 1;
+        } else if ((strcmp(argv[i], "--sbom") == 0 || strcmp(argv[i], "-sbom") == 0)) {
+            selected_sections |= REPORT_SECTION_SBOM; explicit_sections = 1;
+        } else if ((strcmp(argv[i], "--cves") == 0 || strcmp(argv[i], "-cves") == 0) || strcmp(argv[i], "--cve") == 0 || strcmp(argv[i], "-cve") == 0) {
+            selected_sections |= REPORT_SECTION_CVES; explicit_sections = 1;
         } else if (strcmp(argv[i], "-e") == 0) {
             extract_mode = 1;
         } else if (strcmp(argv[i], "-r") == 0 || strcmp(argv[i], "--recursive") == 0) {
@@ -91,10 +124,17 @@ static int cmd_firmware(int argc, char **argv) {
             txt_path = argv[++i];
         } else if (strcmp(argv[i], "--json-out") == 0 && i + 1 < argc) {
             json_path = argv[++i];
+        } else if (strcmp(argv[i], "--output") == 0 && i + 1 < argc) {
+            output_path = argv[++i];
         } else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
             print_usage(argv[0]);
             return 0;
         } else if (argv[i][0] != '-') {
+            if (input_file) {
+                fprintf(stderr, "Unexpected extra argument: %s\n", argv[i]);
+                print_usage(argv[0]);
+                return 2;
+            }
             input_file = argv[i];
         } else {
             fprintf(stderr, "Unknown option: %s\n", argv[i]);
@@ -136,6 +176,7 @@ static int cmd_firmware(int argc, char **argv) {
     res.file_size = mf.size;
     res.extraction_ran = extract_mode;
     res.show_all_findings = verbose;
+    res.display_sections = explicit_sections ? selected_sections : (verbose ? REPORT_SECTION_ALL : 0);
 
     /* ── SHA-256 ── */
     sha256_hash(mf.data, mf.size, res.sha256);
@@ -308,24 +349,44 @@ static int cmd_firmware(int argc, char **argv) {
         base = base ? base + 1 : input_file;
         if (resolve_report_dir(input_file, report_dir, resolved_report_dir, sizeof(resolved_report_dir)) != 0) {
             fprintf(stderr, "Error: report directory path is too long\n");
-        } else if (mkdirp(resolved_report_dir) != 0) {
-            fprintf(stderr, "Error: cannot create report directory %s\n", resolved_report_dir);
         } else {
+            size_t report_dir_len = strlen(resolved_report_dir);
+            while (report_dir_len > 1 && resolved_report_dir[report_dir_len - 1] == '/')
+                resolved_report_dir[--report_dir_len] = '\0';
+            if (mkdirp(resolved_report_dir) != 0) {
+                fprintf(stderr, "Error: cannot create report directory %s\n", resolved_report_dir);
+            } else {
             snprintf(dir_txt, sizeof(dir_txt), "%s/%s.report.txt", resolved_report_dir, base);
             snprintf(dir_json, sizeof(dir_json), "%s/%s.report.json", resolved_report_dir, base);
             if (!txt_path) txt_path = dir_txt;
             if (!json_path) json_path = dir_json;
+            }
+        }
+    }
+    if (output_path) {
+        size_t output_len = strlen(output_path);
+        if (output_len >= 5 && strcmp(output_path + output_len - 5, ".json") == 0) {
+            if (json_path) fprintf(stderr, "Warning: --output JSON path overridden by --json-out\n");
+            json_path = output_path;
+        } else {
+            if (txt_path) fprintf(stderr, "Warning: --output text path overridden by --txt\n");
+            txt_path = output_path;
         }
     }
     if (txt_path) {
         analysis_result_t full = res;
         full.show_all_findings = 1;
-        report_human(&full, txt_path);
-        fprintf(stderr, "[*] Wrote text report: %s\n", txt_path);
+        full.display_sections = REPORT_SECTION_ALL;
+        if (report_human(&full, txt_path) != 0)
+            fprintf(stderr, "[!] Failed to write text report: %s\n", txt_path);
+        else
+            fprintf(stderr, "[*] Wrote text report: %s\n", txt_path);
     }
     if (json_path) {
-        report_json(&res, json_path);
-        fprintf(stderr, "[*] Wrote JSON report: %s\n", json_path);
+        if (report_json(&res, json_path) != 0)
+            fprintf(stderr, "[!] Failed to write JSON report: %s\n", json_path);
+        else
+            fprintf(stderr, "[*] Wrote JSON report: %s\n", json_path);
     }
 
     entropy_map_free(&emap);
@@ -484,6 +545,9 @@ int main(int argc, char **argv) {
         print_banner();
         print_usage(argv[0]);
         return 0;
+    } else if (strcmp(subcmd, "scan") == 0) {
+        fprintf(stderr, "The 'scan' subcommand was removed. Use: automata <firmware> [options]\n");
+        return 2;
     } else {
         /* The primary interface is `automata <firmware> [options]`. */
         return cmd_firmware(argc, argv);

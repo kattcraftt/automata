@@ -35,11 +35,13 @@ void report_json_string(FILE *f, const char *s) {
     fputc('"', f);
 }
 
-void report_human(const analysis_result_t *result, const char *out_path) {
+int report_human(const analysis_result_t *result, const char *out_path) {
+    unsigned int display_sections = result->display_sections;
+    if (display_sections == 0 && out_path) display_sections = REPORT_SECTION_ALL;
     FILE *f = stdout;
     if (out_path) {
         f = fopen(out_path, "w");
-        if (!f) return;
+        if (!f) return -1;
     }
 
     fprintf(f, "Analysis Report: %s\n", result->filename);
@@ -54,8 +56,14 @@ void report_human(const analysis_result_t *result, const char *out_path) {
     fprintf(f, "Entropy: %.4f\n", result->overall_entropy);
     fprintf(f, "Time: %.2fs\n", result->analysis_time_secs);
     fprintf(f, "Strings: %zu\n", result->num_strings);
+    fprintf(f, "Signatures: %zu | ELFs: %zu | Secrets: %zu | Components: %zu | CVE candidates: %zu\n",
+            result->num_findings, result->num_elfs, result->num_secrets,
+            result->num_components, result->num_cves);
+    if (result->extraction_ran)
+        fprintf(f, "Extractions: %zu | Extracted files scanned: %zu\n", result->num_extractions, result->tree_files_scanned);
     fprintf(f, "\n");
 
+    if (display_sections & REPORT_SECTION_HEADERS) {
     if (result->num_headers > 0) {
         fprintf(f, "--- Image headers (%zu) ---\n", result->num_headers);
         for (size_t i = 0; i < result->num_headers; i++) {
@@ -69,6 +77,9 @@ void report_human(const analysis_result_t *result, const char *out_path) {
         fprintf(f, "\n");
     }
 
+    }
+
+    if (display_sections & REPORT_SECTION_SIGNATURES) {
     /* Findings: hide low confidence, fold what lies inside a validated container
      * (e.g. the ~60 XZ blocks of a SquashFS), and group long runs of the same type. */
     size_t nf = result->num_findings;
@@ -111,6 +122,9 @@ void report_human(const analysis_result_t *result, const char *out_path) {
     if (hidden > 0) fprintf(f, "  (%zu low-confidence findings hidden, use -v to show)\n", hidden);
     fprintf(f, "\n");
 
+    }
+
+    if (display_sections & REPORT_SECTION_EXTRACTIONS) {
     if (result->extraction_ran) {
         fprintf(f, "--- Extractions (%zu) ---\n", result->num_extractions);
         for (size_t i = 0; i < result->num_extractions; i++) {
@@ -135,6 +149,9 @@ void report_human(const analysis_result_t *result, const char *out_path) {
     }
     fprintf(f, "\n");
 
+    }
+
+    if (display_sections & REPORT_SECTION_ELF) {
     fprintf(f, "--- ELFs (%zu) ---\n", result->num_elfs);
     {
         size_t n_exec = 0, n_pie = 0, n_shared = 0, n_rel = 0, nx_off = 0, nx_unknown = 0, pie_off = 0;
@@ -184,6 +201,9 @@ void report_human(const analysis_result_t *result, const char *out_path) {
     }
     fprintf(f, "\n");
 
+    }
+
+    if (display_sections & REPORT_SECTION_BINARY_REVIEW) {
     /* Binary review: what the executables can do, judged from their imports */
     {
         size_t n_exec = 0, n_sys = 0, n_srv = 0, flagged = 0;
@@ -219,6 +239,9 @@ void report_human(const analysis_result_t *result, const char *out_path) {
         }
     }
 
+    }
+
+    if (display_sections & REPORT_SECTION_SECRETS) {
     /* Credentials: identical values (same fingerprint) are reported once with all their locations;
      * public certificates are listed separately, they are not secrets. */
     {
@@ -280,6 +303,9 @@ void report_human(const analysis_result_t *result, const char *out_path) {
     }
     fprintf(f, "\n");
 
+    }
+
+    if (display_sections & REPORT_SECTION_ENTROPY) {
     /* Entropy */
     if (result->entropy_values && result->entropy_count > 0) {
         static const char *sparks[] = {" ", " ", "\xe2\x96\x82", "\xe2\x96\x83", "\xe2\x96\x84", "\xe2\x96\x85", "\xe2\x96\x86", "\xe2\x96\x87", "\xe2\x96\x88"};
@@ -294,6 +320,9 @@ void report_human(const analysis_result_t *result, const char *out_path) {
         fprintf(f, "\n\n");
     }
 
+    }
+
+    if (display_sections & REPORT_SECTION_SBOM) {
     /* SBOM */
     fprintf(f, "--- Components (SBOM) ---\n");
     if (result->num_components == 0) {
@@ -317,6 +346,9 @@ void report_human(const analysis_result_t *result, const char *out_path) {
     }
     fprintf(f, "\n");
 
+    }
+
+    if (display_sections & REPORT_SECTION_CVES) {
     /* CVEs */
     fprintf(f, "--- CVE Correlation Candidates (%zu) ---\n", result->num_cves);
     if (result->dataset_version && strcmp(result->dataset_version, "unavailable") == 0)
@@ -352,7 +384,10 @@ void report_human(const analysis_result_t *result, const char *out_path) {
         }
     }
 
-    if (f != stdout) fclose(f);
+    }
+
+    if (f != stdout && fclose(f) != 0) return -1;
+    return 0;
 }
 
 int report_same_secret(const secret_finding_t *a, const secret_finding_t *b) {

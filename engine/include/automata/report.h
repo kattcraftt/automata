@@ -11,6 +11,19 @@
 #include "automata/cve.h"
 #include "automata/fwhdr.h"
 
+enum report_section_flags {
+    REPORT_SECTION_HEADERS       = 1u << 0,
+    REPORT_SECTION_SIGNATURES    = 1u << 1,
+    REPORT_SECTION_EXTRACTIONS   = 1u << 2,
+    REPORT_SECTION_ELF           = 1u << 3,
+    REPORT_SECTION_BINARY_REVIEW = 1u << 4,
+    REPORT_SECTION_SECRETS       = 1u << 5,
+    REPORT_SECTION_ENTROPY       = 1u << 6,
+    REPORT_SECTION_SBOM          = 1u << 7,
+    REPORT_SECTION_CVES          = 1u << 8,
+    REPORT_SECTION_ALL           = (1u << 9) - 1
+};
+
 typedef struct {
     char filename[256];
     size_t file_size;
@@ -24,6 +37,7 @@ typedef struct {
     size_t num_extractions;
     int extraction_ran;        /* 1 if -e was given; 0 means "not run", not "found nothing" */
     int show_all_findings;     /* 1 = print low-confidence findings too (-v) */
+    unsigned int display_sections; /* 0 = summary only; section bitmask controls terminal/text sections */
     size_t tree_files_scanned; /* files read from extracted trees */
     size_t tree_files_skipped;
     size_t nested_extractions; /* archives unpacked inside extracted trees (-r) */
@@ -64,7 +78,7 @@ void report_json_string(FILE *f, const char *s);  /* quoted, escaped JSON string
 /* True when two secret findings are the same value (same fingerprint) or, without one, the same description in the same file. */
 int report_same_secret(const secret_finding_t *a, const secret_finding_t *b);
 
-void report_json(const analysis_result_t *result, const char *out_path);
-void report_human(const analysis_result_t *result, const char *out_path);
+int report_json(const analysis_result_t *result, const char *out_path);
+int report_human(const analysis_result_t *result, const char *out_path);
 
 #endif /* AUTOMATA_REPORT_H */
