@@ -24,10 +24,22 @@ set(ENGINE_SOURCES
 find_package(SQLite3 REQUIRED)
 message(STATUS "automata vulnerability mirror: SQLite ${SQLite3_VERSION}")
 
-# ASM on x86_64 only
-if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|amd64|AMD64")
-    list(APPEND ENGINE_SOURCES asm/entropy_x86_64.S)
-    add_compile_definitions(HAVE_ASM)
+# FindSQLite3's imported target is SQLite::SQLite3 on supported CMake
+# versions. Keep compatibility with distributions/modules that expose the
+# older SQLite3::SQLite3 spelling, then fall back to module variables.
+if(TARGET SQLite3::SQLite3)
+    set(AUTOMATA_SQLITE_TARGET SQLite3::SQLite3)
+elseif(TARGET SQLite::SQLite3)
+    set(AUTOMATA_SQLITE_TARGET SQLite::SQLite3)
+else()
+    message(FATAL_ERROR
+        "SQLite3 found, but no supported CMake target exists"
+    )
+endif()
+
+set(AUTOMATA_SQLITE_INCLUDE_DIRS ${SQLite3_INCLUDE_DIRS})
+if(NOT AUTOMATA_SQLITE_INCLUDE_DIRS AND SQLite3_INCLUDE_DIR)
+    set(AUTOMATA_SQLITE_INCLUDE_DIRS ${SQLite3_INCLUDE_DIR})
 endif()
 
 # Optional codecs: bzip2, zstd and lz4 extraction is compiled in when the development files are found
@@ -57,15 +69,15 @@ message(STATUS "automata optional codecs: bzip2=${BZIP2_FOUND} zstd=${ZSTD_LIBRA
 
 # Shared library (for Python bridge later)
 add_library(automata_lib SHARED ${ENGINE_SOURCES})
-target_include_directories(automata_lib PUBLIC include ${CMAKE_CURRENT_SOURCE_DIR}/data ${OPTIONAL_INCLUDES})
-target_link_libraries(automata_lib m z lzma SQLite3::SQLite3 ${OPTIONAL_LIBS})
+target_include_directories(automata_lib PUBLIC include ${CMAKE_CURRENT_SOURCE_DIR}/data ${OPTIONAL_INCLUDES} ${AUTOMATA_SQLITE_INCLUDE_DIRS})
+target_link_libraries(automata_lib m z lzma ${AUTOMATA_SQLITE_TARGET} ${OPTIONAL_LIBS})
 target_compile_options(automata_lib PRIVATE -Wall -Wextra -O2 -fPIC -fstack-protector-strong)
 set_target_properties(automata_lib PROPERTIES OUTPUT_NAME "automata")
 
 # Main executable
 add_executable(automata ${ENGINE_SOURCES} src/main.c src/test.c)
-target_include_directories(automata PRIVATE include ${CMAKE_CURRENT_SOURCE_DIR}/data ${OPTIONAL_INCLUDES})
-target_link_libraries(automata m z lzma SQLite3::SQLite3 ${OPTIONAL_LIBS})
+target_include_directories(automata PRIVATE include ${CMAKE_CURRENT_SOURCE_DIR}/data ${OPTIONAL_INCLUDES} ${AUTOMATA_SQLITE_INCLUDE_DIRS})
+target_link_libraries(automata m z lzma ${AUTOMATA_SQLITE_TARGET} ${OPTIONAL_LIBS})
 target_compile_options(automata PRIVATE -Wall -Wextra -O2 -fstack-protector-strong)
 
 include(GNUInstallDirs)
@@ -79,6 +91,7 @@ add_test(NAME engine_tests COMMAND automata test)
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)
   add_test(NAME osv_mirror_tests COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_osv_mirror.py)
+  add_test(NAME nvd_mirror_tests COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/test_nvd_mirror.py)
 endif()
 
 # Auto-install after build
