@@ -1,0 +1,114 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://github.com/automata/report.schema.json",
+  "title": "automata analysis report",
+  "description": "JSON report written by `automata scan -j` and `--json-out`. schema_version changes only when fields are removed or change meaning.",
+  "type": "object",
+  "required": ["schema_version", "engine", "dataset", "input", "run", "image_headers", "signatures", "extraction", "elfs", "secrets", "components", "cves", "findings", "summary", "limitations"],
+  "properties": {
+    "schema_version": { "const": "1.0" },
+    "engine": { "type": "object", "required": ["name", "version"], "properties": { "name": { "type": "string" }, "version": { "type": "string" } } },
+    "dataset": { "type": "object", "required": ["name", "records"], "properties": { "name": { "type": "string" }, "records": { "type": "integer", "minimum": 0 } } },
+    "input": {
+      "type": "object",
+      "required": ["filename", "size", "sha256", "overall_entropy", "strings"],
+      "properties": {
+        "filename": { "type": "string" },
+        "size": { "type": "integer", "minimum": 0 },
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "overall_entropy": { "type": "number", "minimum": 0, "maximum": 8 },
+        "strings": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "run": { "type": "object", "required": ["analysis_time_secs"], "properties": { "analysis_time_secs": { "type": "number", "minimum": 0 } } },
+    "image_headers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["offset", "format", "summary", "length", "integrity", "checks", "partitions"],
+        "properties": {
+          "offset": { "type": "integer", "minimum": 0 },
+          "format": { "type": "string" },
+          "integrity": { "enum": [-1, 0, 1], "description": "-1 not checked, 0 mismatch, 1 verified" },
+          "partitions": { "type": "array", "items": { "type": "object", "required": ["name", "offset", "length"] } }
+        }
+      }
+    },
+    "signatures": {
+      "type": "array",
+      "items": { "type": "object", "required": ["offset", "label", "confidence", "length"], "properties": { "confidence": { "type": "number", "minimum": 0, "maximum": 1 } } }
+    },
+    "extraction": {
+      "type": "object",
+      "required": ["ran", "tree", "extractions", "notes"],
+      "properties": {
+        "ran": { "type": "boolean" },
+        "tree": { "type": "object", "required": ["files_scanned", "files_skipped", "nested_extractions", "truncated"] },
+        "extractions": { "type": "array", "items": { "type": "object", "required": ["offset", "type", "path", "compressed", "decompressed"] } },
+        "notes": { "type": "array", "items": { "type": "object", "required": ["offset", "type", "note"] } }
+      }
+    },
+    "elfs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["path", "kind", "architecture", "pie", "nx", "relro", "stripped", "risk", "imports", "sha256", "size", "startup_reference", "package"],
+        "properties": {
+          "kind": { "enum": ["relocatable", "executable", "PIE executable", "shared object", "core dump", "unknown"] },
+          "pie": { "enum": ["yes", "no", "n/a"] },
+          "nx": { "enum": ["yes", "no", "unknown", "n/a"] },
+          "risk": { "enum": ["none", "LOW", "MEDIUM", "HIGH"] }
+        }
+      }
+    },
+    "secrets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["type", "severity", "confidence", "description", "evidence", "fingerprint", "file", "file_offset", "image_offset", "verification_status"],
+        "properties": {
+          "severity": { "$ref": "#/definitions/severity" },
+          "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+          "fingerprint": { "type": "string", "pattern": "^[0-9a-f]{16}$" },
+          "verification_status": { "const": "unverified" }
+        }
+      }
+    },
+    "components": { "type": "array", "items": { "type": "object", "required": ["name", "version", "source", "location"] } },
+    "cves": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["cve_id", "severity", "component", "matched_version", "matched_source", "match", "patch_status", "description", "condition"],
+        "properties": {
+          "cve_id": { "type": "string", "pattern": "^CVE-[0-9]{4}-[0-9]{4,}$" },
+          "match": { "enum": ["MATCHED", "CONDITIONAL_MATCH", "POSSIBLE_MATCH"] },
+          "patch_status": { "const": "unknown" }
+        }
+      }
+    },
+    "findings": { "type": "array", "items": { "$ref": "#/definitions/finding" } },
+    "summary": {
+      "type": "object",
+      "required": ["signatures", "image_headers", "extractions", "extraction_notes", "files_scanned", "elfs", "credentials", "certificates", "components", "cves", "findings"]
+    },
+    "limitations": { "type": "array", "minItems": 1, "items": { "type": "string" } }
+  },
+  "definitions": {
+    "severity": { "enum": ["info", "low", "medium", "high", "critical"] },
+    "finding": {
+      "type": "object",
+      "required": ["id", "category", "type", "severity", "confidence", "title", "description", "analyzer", "file", "file_offset", "image_offset", "verification_status", "related_component", "related_cve", "evidence"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^(INTEG|CRED|CERT|BIN|HARD|VULN|EXT)-[0-9]{4}$" },
+        "category": { "enum": ["integrity", "credentials", "certificates", "binary_behavior", "hardening", "vulnerability", "extraction"] },
+        "severity": { "$ref": "#/definitions/severity" },
+        "confidence": { "type": "number", "minimum": 0, "maximum": 1, "description": "How sure the analyzer is that the classification is right. Independent of severity, which is the impact if it is real." },
+        "verification_status": { "const": "unverified" },
+        "file_offset": { "type": ["integer", "null"], "minimum": 0 },
+        "image_offset": { "type": ["integer", "null"], "minimum": 0 },
+        "evidence": { "type": "object" }
+      }
+    }
+  }
+}
