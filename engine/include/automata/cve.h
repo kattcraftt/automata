@@ -25,6 +25,10 @@ typedef struct {
     char ecosystem[64];
     char range_type[24];
     char cvss_vector[128];
+    char range_start[96];
+    char range_end[96];
+    int range_start_inclusive;
+    int range_end_inclusive;
 } cve_entry_t;
 
 /* Database selection order: explicit path, AUTOMATA_CVE_DB, then the user data directory. */

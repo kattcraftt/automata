@@ -297,7 +297,7 @@ void report_human(const analysis_result_t *result, const char *out_path) {
     /* SBOM */
     fprintf(f, "--- Components (SBOM) ---\n");
     if (result->num_components == 0) {
-        fprintf(f, "  No version-range candidates returned\n");
+        fprintf(f, "  No components identified\n");
     } else {
         size_t folded = 0;
         char kver[64] = "";
@@ -318,14 +318,14 @@ void report_human(const analysis_result_t *result, const char *out_path) {
     fprintf(f, "\n");
 
     /* CVEs */
-    fprintf(f, "--- CVE Version-Range Candidates (%zu) ---\n", result->num_cves);
+    fprintf(f, "--- CVE Correlation Candidates (%zu) ---\n", result->num_cves);
     if (result->dataset_version && strcmp(result->dataset_version, "unavailable") == 0)
         fprintf(f, "  CVE correlation skipped: no readable local vulnerability mirror.\n");
     else
-        fprintf(f, "  Version-range candidates from local mirror %s (%zu advisories). A match is not proof of vulnerability; vendor patches, backports, build options and reachability are not verified.\n",
+        fprintf(f, "  Candidates from local vulnerability mirror %s (%zu unique advisories). A match is not proof of vulnerability; vendor patches, backports, build options and reachability are not verified.\n",
                 result->dataset_version ? result->dataset_version : "none", result->dataset_records);
     if (result->num_cves == 0) {
-        fprintf(f, "  No version-range candidates returned\n");
+        fprintf(f, "  No CVE candidates returned\n");
     } else {
         for (size_t i = 0; i < result->num_cves; i++) {
             const cve_entry_t *c = &result->cves[i];
@@ -337,6 +337,13 @@ void report_human(const analysis_result_t *result, const char *out_path) {
             if (c->source[0]) fprintf(f, ", source: %s", c->source);
             if (c->ecosystem[0]) fprintf(f, ", ecosystem: %s", c->ecosystem);
             if (c->range_type[0]) fprintf(f, ", range: %s", c->range_type);
+            if (c->range_start[0] || c->range_end[0]) {
+                fprintf(f, ", version bounds: %c%s, %s%c",
+                        c->range_start_inclusive ? '[' : '(',
+                        c->range_start[0] ? c->range_start : "-infinity",
+                        c->range_end[0] ? c->range_end : "+infinity",
+                        c->range_end_inclusive ? ']' : ')');
+            }
             if (c->cvss_vector[0]) fprintf(f, ", CVSS: %s", c->cvss_vector);
             if (c->condition[0]) fprintf(f, ", requires: %s", c->condition);
             if (c->matched_location[0]) { fprintf(f, ", component found in "); report_print_safe(f, c->matched_location); }

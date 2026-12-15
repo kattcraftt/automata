@@ -20,9 +20,11 @@ static void print_banner(void) {
 }
 
 static void print_usage(const char *prog) {
-    printf("Usage: %s <subcommand> [options] [arguments]\n\n", prog);
-    printf("Subcommands:\n");
-    printf("  scan <file> [-j] [-e] [-r] [-v] [-q] [-o DIR] [--report-dir DIR]   Full analysis\n");
+    printf("Usage: %s <firmware> [options]\n", prog);
+    printf("       %s <command> [arguments]\n\n", prog);
+    printf("Firmware analysis:\n");
+    printf("  %s <file> [-j] [-e] [-r] [-v] [-q] [-o DIR] [--report-dir DIR]\n", prog);
+    printf("\nCommands:\n");
     printf("  test                                       Run self-tests\n");
     printf("  extract <file> [-o DIR] [-r]               Extract only\n");
     printf("  info <file>                                Quick file info\n");
@@ -31,20 +33,35 @@ static void print_usage(const char *prog) {
     printf("Options:\n");
     printf("  -j          JSON output\n");
     printf("  -e          Extract found compressed regions\n");
-    printf("  -r          Recursive: also unpack archives found inside extracted files (implies -e)\n");
-    printf("  -v          Verbose output\n");
+    printf("  -r, --recursive  Recursively unpack archives found inside extracted files (implies -e)\n");
+    printf("  -v, --verbose    Verbose output\n");
     printf("  -o DIR      Output directory (default: <file>.extracted/)\n");
     printf("  -q          Quiet: do not print the report to the terminal (use with the options below)\n");
-    printf("  --report-dir DIR   Write DIR/<file>.report.txt and DIR/<file>.report.json (complete, nothing folded)\n");
+    printf("  --report-dir DIR   Write both complete reports under DIR (relative to the firmware directory)\n");
     printf("  --txt FILE         Write the complete text report to FILE\n");
     printf("  --json-out FILE    Write the JSON report to FILE\n");
+    printf("  -h, --help         Show this help\n");
     printf("Environment:\n");
     printf("  AUTOMATA_CVE_DB  Local SQLite OSV mirror (default: ~/.local/share/automata/vulnerabilities.db)\n");
     printf("Update mirror: python3 tools/sync_osv_mirror.py\n");
 }
 
 
-static int cmd_scan(int argc, char **argv) {
+/* Resolve a relative report directory beside the input firmware, not the caller cwd. */
+static int resolve_report_dir(const char *input, const char *requested, char *out, size_t out_size) {
+    if (!requested || !*requested || requested[0] == '/') {
+        if (!requested || !*requested) return -1;
+        return snprintf(out, out_size, "%s", requested) >= (int)out_size ? -1 : 0;
+    }
+    const char *slash = strrchr(input, '/');
+    if (!slash) return snprintf(out, out_size, "%s", requested) >= (int)out_size ? -1 : 0;
+    size_t parent_len = (size_t)(slash - input);
+    if (parent_len == 0) parent_len = 1;
+    int n = snprintf(out, out_size, "%.*s/%s", (int)parent_len, input, requested);
+    return n < 0 || (size_t)n >= out_size ? -1 : 0;
+}
+
+static int cmd_firmware(int argc, char **argv) {
     int json_mode = 0;
     int extract_mode = 0;
     int recursive_mode = 0;
@@ -60,9 +77,9 @@ static int cmd_scan(int argc, char **argv) {
             json_mode = 1;
         } else if (strcmp(argv[i], "-e") == 0) {
             extract_mode = 1;
-        } else if (strcmp(argv[i], "-r") == 0) {
+        } else if (strcmp(argv[i], "-r") == 0 || strcmp(argv[i], "--recursive") == 0) {
             recursive_mode = 1;
-        } else if (strcmp(argv[i], "-v") == 0) {
+        } else if (strcmp(argv[i], "-v") == 0 || strcmp(argv[i], "--verbose") == 0) {
             verbose = 1;
         } else if (strcmp(argv[i], "-o") == 0 && i + 1 < argc) {
             outdir = argv[++i];
@@ -274,7 +291,7 @@ static int cmd_scan(int argc, char **argv) {
 
     if (verbose) {
         fprintf(stderr, "[*] Raw image: %zu ELF binaries, %zu secrets, %zu image headers\n", raw_elfs, raw_secrets, num_hdrs);
-        fprintf(stderr, "[*] Totals: %zu ELFs, %zu secret matches, %zu components, %zu CVE version-range candidates, %zu extractions (%zu not unpacked)\n",
+        fprintf(stderr, "[*] Totals: %zu ELFs, %zu secret matches, %zu components, %zu CVE correlation candidates, %zu extractions (%zu not unpacked)\n",
                 num_elfs, num_secrets, num_components, num_cves, num_extractions, num_notes);
     }
 
@@ -285,15 +302,17 @@ static int cmd_scan(int argc, char **argv) {
     }
 
     /* Report files always carry the complete detail (nothing folded), whatever the terminal shows. */
-    char dir_txt[1100], dir_json[1100];
+    char resolved_report_dir[1100], dir_txt[1400], dir_json[1400];
     if (report_dir) {
         const char *base = strrchr(input_file, '/');
         base = base ? base + 1 : input_file;
-        if (mkdirp(report_dir) != 0) {
-            fprintf(stderr, "Error: cannot create report directory %s\n", report_dir);
+        if (resolve_report_dir(input_file, report_dir, resolved_report_dir, sizeof(resolved_report_dir)) != 0) {
+            fprintf(stderr, "Error: report directory path is too long\n");
+        } else if (mkdirp(resolved_report_dir) != 0) {
+            fprintf(stderr, "Error: cannot create report directory %s\n", resolved_report_dir);
         } else {
-            snprintf(dir_txt, sizeof(dir_txt), "%s/%s.report.txt", report_dir, base);
-            snprintf(dir_json, sizeof(dir_json), "%s/%s.report.json", report_dir, base);
+            snprintf(dir_txt, sizeof(dir_txt), "%s/%s.report.txt", resolved_report_dir, base);
+            snprintf(dir_json, sizeof(dir_json), "%s/%s.report.json", resolved_report_dir, base);
             if (!txt_path) txt_path = dir_txt;
             if (!json_path) json_path = dir_json;
         }
@@ -448,9 +467,7 @@ int main(int argc, char **argv) {
 
     const char *subcmd = argv[1];
 
-    if (strcmp(subcmd, "scan") == 0) {
-        return cmd_scan(argc - 1, argv + 1);
-    } else if (strcmp(subcmd, "test") == 0) {
+    if (strcmp(subcmd, "test") == 0) {
         return cmd_test(argc - 1, argv + 1);
     } else if (strcmp(subcmd, "extract") == 0) {
         return cmd_extract(argc - 1, argv + 1);
@@ -463,9 +480,12 @@ int main(int argc, char **argv) {
         print_banner();
         print_usage(argv[0]);
         return 0;
-    } else {
-        fprintf(stderr, "Unknown subcommand: %s\n\n", subcmd);
+    } else if (strcmp(subcmd, "-h") == 0 || strcmp(subcmd, "--help") == 0) {
+        print_banner();
         print_usage(argv[0]);
-        return 2;
+        return 0;
+    } else {
+        /* The primary interface is `automata <firmware> [options]`. */
+        return cmd_firmware(argc, argv);
     }
 }

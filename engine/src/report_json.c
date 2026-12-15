@@ -7,7 +7,7 @@
 #include <string.h>
 #include <strings.h>
 
-#define SCHEMA_VERSION "1.1"
+#define SCHEMA_VERSION "1.2"
 
 static void js(FILE *f, const char *s) { report_json_string(f, s); }
 static void js_or_null(FILE *f, const char *s) { if (s && *s) js(f, s); else fputs("null", f); }
@@ -231,7 +231,9 @@ void report_json(const analysis_result_t *r, const char *out_path) {
         const cve_entry_t *c = &r->cves[i];
         char sev[16];
         lower_copy(sev, sizeof(sev), c->severity);
-        if (strcmp(c->match, "VERSION_RANGE_MATCH") == 0) n_matched++;
+        if (strcmp(c->match, "VERSION_RANGE_MATCH") == 0 ||
+            strcmp(c->match, "NVD_CPE_RANGE_MATCH") == 0 ||
+            strcmp(c->match, "NVD_CPE_EXACT_MATCH") == 0) n_matched++;
         else if (strcmp(c->match, "CONDITIONAL_MATCH") == 0) n_cond++;
         else n_possible++;
         fputs("    { \"cve_id\": ", f);
@@ -268,6 +270,12 @@ void report_json(const analysis_result_t *r, const char *out_path) {
         js_or_null(f, c->affected_version);
         fputs(", \"fixed\": ", f);
         js_or_null(f, c->fixed_version);
+        fputs(", \"range_start\": ", f);
+        js_or_null(f, c->range_start);
+        fprintf(f, ", \"range_start_inclusive\": %s", c->range_start_inclusive ? "true" : "false");
+        fputs(", \"range_end\": ", f);
+        js_or_null(f, c->range_end);
+        fprintf(f, ", \"range_end_inclusive\": %s", c->range_end_inclusive ? "true" : "false");
         fprintf(f, " }%s\n", (i + 1 < r->num_cves) ? "," : "");
     }
     fputs("  ],\n", f);
@@ -379,14 +387,16 @@ void report_json(const analysis_result_t *r, const char *out_path) {
         fend(&fc);
     }
 
-    for (size_t i = 0; i < r->num_cves; i++) {                           /* vulnerabilities (version-range matches) */
+    for (size_t i = 0; i < r->num_cves; i++) {                           /* vulnerability correlation candidates */
         const cve_entry_t *c = &r->cves[i];
         char sev[16], title[300], desc[900];
         lower_copy(sev, sizeof(sev), c->severity);
         snprintf(title, sizeof(title), "%s: %s %s", c->cve_id, c->component, c->matched_version);
         snprintf(desc, sizeof(desc), "%s.%s%s Matched on version range only; vendor patches and backports are not considered.",
                  c->description, c->condition[0] ? " Requires: " : "", c->condition);
-        double conf = strcmp(c->match, "VERSION_RANGE_MATCH") == 0 ? 0.55 : (strcmp(c->match, "CONDITIONAL_MATCH") == 0 ? 0.4 : 0.3);
+        double conf = (strcmp(c->match, "VERSION_RANGE_MATCH") == 0 ||
+                       strcmp(c->match, "NVD_CPE_RANGE_MATCH") == 0 ||
+                       strcmp(c->match, "NVD_CPE_EXACT_MATCH") == 0) ? 0.55 : (strcmp(c->match, "CONDITIONAL_MATCH") == 0 ? 0.4 : 0.3);
         const char *finding_severity = (!strcmp(sev, "critical") || !strcmp(sev, "high") ||
                                         !strcmp(sev, "medium") || !strcmp(sev, "low")) ? sev : "info";
         char comp[200];
@@ -445,13 +455,13 @@ void report_json(const analysis_result_t *r, const char *out_path) {
     fprintf(f, "    \"elfs\": { \"total\": %zu, \"executables\": %zu, \"pie_executables\": %zu, \"shared_objects\": %zu, \"relocatable\": %zu, \"stack_executable\": %zu, \"non_pie_executables\": %zu, \"relro_none\": %zu, \"relro_partial\": %zu, \"relro_full\": %zu },\n",
             r->num_elfs, n_exec, n_pie, n_shared, n_rel, nx_off, nonpie, rn, rp, rf);
     fprintf(f, "    \"credentials\": { \"unique\": %zu, \"occurrences\": %zu }, \"certificates\": %zu, \"components\": %zu,\n", cred_unique, cred_occ, certs, r->num_components);
-    fprintf(f, "    \"cves\": { \"total\": %zu, \"version_range_matches\": %zu, \"matched\": %zu, \"conditional\": %zu, \"possible\": %zu },\n", r->num_cves, n_matched, n_matched, n_cond, n_possible);
+    fprintf(f, "    \"cves\": { \"total\": %zu, \"matched_candidates\": %zu, \"conditional\": %zu, \"possible\": %zu },\n", r->num_cves, n_matched, n_cond, n_possible);
     fprintf(f, "    \"findings\": { \"total\": %zu, \"critical\": %zu, \"high\": %zu, \"medium\": %zu, \"low\": %zu, \"info\": %zu }\n  },\n",
             fc.total, fc.sev[4], fc.sev[3], fc.sev[2], fc.sev[1], fc.sev[0]);
 
     /* ── limitations ── */
     fputs("  \"limitations\": [\n", f);
-    fputs("    \"CVE candidates are correlated against the local OSV mirror only when the detected package ecosystem is known and matches. Vendor patches, backports, build options and reachability are not verified; unsupported ecosystem/GIT range semantics are not evaluated.\",\n", f);
+    fputs("    \"CVE candidates use local OSV package records and NVD CPE applicability records. OSV matching requires a known package ecosystem; NVD matching requires an explicit package-to-CPE mapping and a supported simple applicability statement. Vendor patches, backports, build options and reachability are not verified; unsupported range semantics and complex NVD Boolean configurations are skipped.\",\n", f);
     fputs("    \"Binary review is based on imported functions and strings; call sites and data flow are not analysed.\",\n", f);
     fputs("    \"Entropy is reported per window and does not by itself prove encryption or compression.\"", f);
     if (!r->extraction_ran) fputs(",\n    \"Extraction was not run, so filesystem contents were not analysed (use -e or -r).\"", f);
