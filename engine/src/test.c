@@ -711,10 +711,11 @@ static int test_report_escaping(void) {
     FILE *f = open_memstream(&buf, &blen);
     if (!f) { printf("FAIL: test_report_escaping (open_memstream)\n"); return 1; }
     report_json_string(f, "a\"b\\c\n\x1b[31m");
+    report_json_string(f, "bad\xfftext");
     report_print_safe(f, "x\x1b[2Jy");
     fclose(f);
     int ok = buf && strstr(buf, "\\\"") && strstr(buf, "\\n") && strstr(buf, "\\u001b") &&
-             !strchr(buf, '\x1b') && strstr(buf, "x?[2Jy");
+             strstr(buf, "\\ufffd") && !strchr(buf, '\x1b') && strstr(buf, "x?[2Jy");
     free(buf);
     if (!ok) { printf("FAIL: test_report_escaping\n"); return 1; }
     printf("PASS: test_report_escaping\n");
@@ -911,11 +912,23 @@ static int test_cve_database(void) {
         "INSERT INTO affected VALUES('CVE-2020-0002','Debian','busybox','EXACT','','','','1.2.3-r1');"
         "INSERT INTO advisories VALUES('CVE-2020-0003','Unsupported ecosystem range','UNKNOWN','OSV','','');"
         "INSERT INTO affected VALUES('CVE-2020-0003','Debian','dnsmasq','ECOSYSTEM','1.0','2.0','','');"
+        "INSERT INTO advisories VALUES('CVE-2020-0006','OpenWrt package revision range','HIGH','OSV','','');"
+        "INSERT INTO affected VALUES('CVE-2020-0006','OpenWrt','busybox','ECOSYSTEM','1.28.4-1','1.28.4-3','','');"
         "INSERT INTO cpe_mappings VALUES('linux','OpenWrt','o','linux','linux_kernel','cpe:2.3:o:linux:linux_kernel:*:*:*:*:*:*:*:*','test','https://example.invalid/cpe-map');"
+        "INSERT INTO cpe_mappings VALUES('linux','unknown','o','linux','linux_kernel','cpe:2.3:o:linux:linux_kernel:*:*:*:*:*:*:*:*','test','https://example.invalid/cpe-map');"
+        "INSERT INTO cpe_mappings VALUES('openssl','unknown','a','openssl','openssl','cpe:2.3:a:openssl:openssl:*:*:*:*:*:*:*:*','test','https://example.invalid/cpe-map');"
+        "INSERT INTO cpe_mappings VALUES('curl','unknown','a','haxx','curl','cpe:2.3:a:haxx:curl:*:*:*:*:*:*:*:*','test','https://nvd.nist.gov/vuln/detail/CVE-2016-8616');"
+        "INSERT INTO cpe_mappings VALUES('dnsmasq','unknown','a','thekelleys','dnsmasq','cpe:2.3:a:thekelleys:dnsmasq:*:*:*:*:*:*:*:*','test','https://nvd.nist.gov/vuln/detail/CVE-2023-28450');"
         "INSERT INTO nvd_advisories VALUES('CVE-2020-0004','NVD fixture advisory','HIGH','CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H','https://nvd.nist.gov/vuln/detail/CVE-2020-0004','','');"
         "INSERT INTO nvd_cpe_matches VALUES(1,'CVE-2020-0004',0,'cpe:2.3:o:linux:linux_kernel:*:*:*:*:*:*:*:*','o','linux','linux_kernel','*',1,'1.0.0','','','2.0.0',1,'fixture-match-id');"
         "INSERT INTO nvd_advisories VALUES('CVE-2020-0005','NVD exact opaque version','UNKNOWN','','https://nvd.nist.gov/vuln/detail/CVE-2020-0005','','');"
-        "INSERT INTO nvd_cpe_matches VALUES(2,'CVE-2020-0005',0,'cpe:2.3:o:linux:linux_kernel:1.2.3h:*:*:*:*:*:*:*','o','linux','linux_kernel','1.2.3h',1,'','','','',1,'fixture-exact-id');";
+        "INSERT INTO nvd_cpe_matches VALUES(2,'CVE-2020-0005',0,'cpe:2.3:o:linux:linux_kernel:1.2.3h:*:*:*:*:*:*:*','o','linux','linux_kernel','1.2.3h',1,'','','','',1,'fixture-exact-id');"
+        "INSERT INTO nvd_advisories VALUES('CVE-2020-0007','OpenSSL alpha-suffix range','HIGH','','https://nvd.nist.gov/vuln/detail/CVE-2020-0007','','');"
+        "INSERT INTO nvd_cpe_matches VALUES(3,'CVE-2020-0007',0,'cpe:2.3:a:openssl:openssl:*:*:*:*:*:*:*:*','a','openssl','openssl','*',1,'1.0.2','','','1.0.2u',1,'fixture-openssl-id');"
+        "INSERT INTO nvd_advisories VALUES('CVE-2016-8616','curl range regression','MEDIUM','','https://nvd.nist.gov/vuln/detail/CVE-2016-8616','','');"
+        "INSERT INTO nvd_cpe_matches VALUES(4,'CVE-2016-8616',0,'cpe:2.3:a:haxx:curl:*:*:*:*:*:*:*:*','a','haxx','curl','*',1,'','','','7.51.0',1,'fixture-curl-id');"
+        "INSERT INTO nvd_advisories VALUES('CVE-2023-28450','dnsmasq range regression','HIGH','','https://nvd.nist.gov/vuln/detail/CVE-2023-28450','','');"
+        "INSERT INTO nvd_cpe_matches VALUES(5,'CVE-2023-28450',0,'cpe:2.3:a:thekelleys:dnsmasq:*:*:*:*:*:*:*:*','a','thekelleys','dnsmasq','*',1,'','','','2.90',1,'fixture-dnsmasq-id');";
     char *err = NULL;
     int ok = sqlite3_exec(db, schema, NULL, NULL, &err) == SQLITE_OK;
     if (err) sqlite3_free(err);
@@ -945,7 +958,7 @@ static int test_cve_database(void) {
     size_t stripped_n = 99;
     cve_check(&stripped_release, 1, out, 8, &stripped_n);
     int release_preserved = stripped_n == 0;
-    int metadata = strstr(cve_dataset_version(), "OSV:test-fixture-v1|NVD:2025-01-01") != NULL && cve_dataset_size() == 5;
+    int metadata = strstr(cve_dataset_version(), "OSV:test-fixture-v1|NVD:2025-01-01") != NULL && cve_dataset_size() == 9;
     component_t nvd_component; memset(&nvd_component, 0, sizeof(nvd_component));
     strcpy(nvd_component.name, "linux"); strcpy(nvd_component.version, "1.5.0");
     strcpy(nvd_component.ecosystem, "OpenWrt"); strcpy(nvd_component.source, "opkg");
@@ -964,12 +977,39 @@ static int test_cve_database(void) {
     strcpy(nvd_component.version, "1.2.3h");
     size_t nvd_exact_count = 0;
     cve_check(&nvd_component, 1, nvd_out, 4, &nvd_exact_count);
-    int nvd_exact = nvd_exact_count == 1 && !strcmp(nvd_out[0].cve_id, "CVE-2020-0005") &&
-                    !strcmp(nvd_out[0].match, "NVD_CPE_EXACT_MATCH") &&
-                    !strcmp(nvd_out[0].range_start, "1.2.3h") && nvd_out[0].range_start_inclusive;
+    int nvd_exact = 0;
+    for (size_t i = 0; i < nvd_exact_count; ++i)
+        if (!strcmp(nvd_out[i].cve_id, "CVE-2020-0005") &&
+            !strcmp(nvd_out[i].match, "NVD_CPE_EXACT_MATCH") &&
+            !strcmp(nvd_out[i].range_start, "1.2.3h") && nvd_out[i].range_start_inclusive)
+            nvd_exact = 1;
+    component_t opkg_revision; memset(&opkg_revision, 0, sizeof(opkg_revision));
+    strcpy(opkg_revision.name, "busybox"); strcpy(opkg_revision.version, "1.28.4-2");
+    strcpy(opkg_revision.ecosystem, "OpenWrt"); strcpy(opkg_revision.source, "opkg");
+    size_t opkg_range_count = 0;
+    cve_check(&opkg_revision, 1, nvd_out, 4, &opkg_range_count);
+    int opkg_range = opkg_range_count == 1 && !strcmp(nvd_out[0].cve_id, "CVE-2020-0006");
+    component_t string_openssl; memset(&string_openssl, 0, sizeof(string_openssl));
+    strcpy(string_openssl.name, "openssl"); strcpy(string_openssl.version, "1.0.2h");
+    strcpy(string_openssl.ecosystem, "unknown"); strcpy(string_openssl.source, "string");
+    size_t string_cpe_count = 0;
+    cve_check(&string_openssl, 1, nvd_out, 4, &string_cpe_count);
+    int string_cpe = string_cpe_count == 1 && !strcmp(nvd_out[0].cve_id, "CVE-2020-0007");
+    component_t string_curl; memset(&string_curl, 0, sizeof(string_curl));
+    strcpy(string_curl.name, "curl"); strcpy(string_curl.version, "7.36.0");
+    strcpy(string_curl.ecosystem, "unknown"); strcpy(string_curl.source, "string");
+    size_t curl_count = 0;
+    cve_check(&string_curl, 1, nvd_out, 4, &curl_count);
+    int curl_old_version = curl_count == 1 && !strcmp(nvd_out[0].cve_id, "CVE-2016-8616");
+    component_t string_dnsmasq; memset(&string_dnsmasq, 0, sizeof(string_dnsmasq));
+    strcpy(string_dnsmasq.name, "dnsmasq"); strcpy(string_dnsmasq.version, "2.78");
+    strcpy(string_dnsmasq.ecosystem, "unknown"); strcpy(string_dnsmasq.source, "string");
+    size_t dnsmasq_count = 0;
+    cve_check(&string_dnsmasq, 1, nvd_out, 4, &dnsmasq_count);
+    int dnsmasq_old_version = dnsmasq_count == 1 && !strcmp(nvd_out[0].cve_id, "CVE-2023-28450");
     size_t empty_count = 99;
     cve_check(NULL, 0, out, 8, &empty_count);
-    int empty_metadata = empty_count == 0 && strstr(cve_dataset_version(), "OSV:test-fixture-v1|NVD:2025-01-01") != NULL && cve_dataset_size() == 5;
+    int empty_metadata = empty_count == 0 && strstr(cve_dataset_version(), "OSV:test-fixture-v1|NVD:2025-01-01") != NULL && cve_dataset_size() == 9;
     char report_path[1024];
     const char *report_override = getenv("AUTOMATA_CVE_TEST_REPORT_OUT");
     int keep_report = report_override && *report_override && strlen(report_override) < sizeof(report_path);
@@ -1025,7 +1065,8 @@ static int test_cve_database(void) {
     strcpy(prerelease.version, "1.5.0-rc.1");
     size_t prerelease_n = 99;
     cve_check(&prerelease, 1, out, 8, &prerelease_n);
-    int prerelease_safe = prerelease_n == 0;
+    int prerelease_match = prerelease_n == 1 &&
+                           !strcmp(out[0].cve_id, "CVE-2020-0001");
     strcpy(prerelease.version, "01.5.0");
     size_t leading_zero_n = 99;
     cve_check(&prerelease, 1, out, 8, &leading_zero_n);
@@ -1056,9 +1097,9 @@ static int test_cve_database(void) {
         unlink(invalid_path);
     }
     cve_set_database_path(NULL);
-    if (rc || !semver || !exact || unsupported || !prefixed_ok || !release_preserved || !metadata || !empty_metadata || !boundary || !unknown_safe || !ecosystem_safe || !prerelease_safe || !leading_zero_safe || !four_part_safe || !report_ok || !nvd_match || !nvd_boundary || !nvd_exact || !missing_safe || !invalid_safe) {
-        printf("FAIL: test_cve_database (rc=%d semver=%d exact=%d unsupported=%d prefixed=%d release=%d metadata=%d empty_metadata=%d boundary=%d unknown=%d ecosystem=%d prerelease=%d leading_zero=%d four_part=%d report=%d nvd=%d nvd_boundary=%d nvd_exact=%d missing=%d invalid=%d)\n",
-               rc, semver, exact, unsupported, prefixed_ok, release_preserved, metadata, empty_metadata, boundary, unknown_safe, ecosystem_safe, prerelease_safe, leading_zero_safe, four_part_safe, report_ok, nvd_match, nvd_boundary, nvd_exact, missing_safe, invalid_safe);
+    if (rc || !semver || !exact || unsupported || !prefixed_ok || !release_preserved || !metadata || !empty_metadata || !boundary || !unknown_safe || !ecosystem_safe || !prerelease_match || !leading_zero_safe || !four_part_safe || !report_ok || !nvd_match || !nvd_boundary || !nvd_exact || !opkg_range || !string_cpe || !curl_old_version || !dnsmasq_old_version || !missing_safe || !invalid_safe) {
+        printf("FAIL: test_cve_database (rc=%d semver=%d exact=%d unsupported=%d prefixed=%d release=%d metadata=%d empty_metadata=%d boundary=%d unknown=%d ecosystem=%d prerelease_match=%d leading_zero=%d four_part=%d report=%d nvd=%d nvd_boundary=%d nvd_exact=%d opkg_range=%d string_cpe=%d curl=%d dnsmasq=%d missing=%d invalid=%d)\n",
+               rc, semver, exact, unsupported, prefixed_ok, release_preserved, metadata, empty_metadata, boundary, unknown_safe, ecosystem_safe, prerelease_match, leading_zero_safe, four_part_safe, report_ok, nvd_match, nvd_boundary, nvd_exact, opkg_range, string_cpe, curl_old_version, dnsmasq_old_version, missing_safe, invalid_safe);
         return 1;
     }
     printf("PASS: test_cve_database\n");
