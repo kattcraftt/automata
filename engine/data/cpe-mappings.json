@@ -19,5 +19,82 @@
     "cpe23_uri": "cpe:2.3:o:linux:linux_kernel:*:*:*:*:*:*:*:*",
     "mapping_source": "NVD CPE Dictionary",
     "evidence_url": "https://nvd.nist.gov/products/cpe/detail/1673723"
+  },
+  {
+    "package_name": "openssl",
+    "ecosystem": "unknown",
+    "cpe23_uri": "cpe:2.3:a:openssl:openssl:*:*:*:*:*:*:*:*",
+    "mapping_source": "NVD CPE Dictionary (upstream string identification)",
+    "evidence_url": "https://nvd.nist.gov/products/cpe/detail/6ffb0e8b-96dd-4965-968d-fbacda229444"
+  },
+  {
+    "package_name": "busybox",
+    "ecosystem": "unknown",
+    "cpe23_uri": "cpe:2.3:a:busybox:busybox:*:*:*:*:*:*:*:*",
+    "mapping_source": "NVD CPE Dictionary (upstream string identification)",
+    "evidence_url": "https://nvd.nist.gov/products/cpe/detail/2cb289dc-9709-4763-8cdf-0082a941bce7"
+  },
+  {
+    "package_name": "linux-kernel",
+    "ecosystem": "unknown",
+    "cpe23_uri": "cpe:2.3:o:linux:linux_kernel:*:*:*:*:*:*:*:*",
+    "mapping_source": "NVD CPE Dictionary (upstream string identification)",
+    "evidence_url": "https://nvd.nist.gov/products/cpe/detail/1673723"
+  },
+  {
+    "package_name": "curl",
+    "ecosystem": "OpenWrt",
+    "cpe23_uri": "cpe:2.3:a:haxx:curl:*:*:*:*:*:*:*:*",
+    "mapping_source": "NVD CPE applicability (curated)",
+    "evidence_url": "https://nvd.nist.gov/vuln/detail/CVE-2026-80230"
+  },
+  {
+    "package_name": "curl",
+    "ecosystem": "unknown",
+    "cpe23_uri": "cpe:2.3:a:haxx:curl:*:*:*:*:*:*:*:*",
+    "mapping_source": "NVD CPE applicability (curated)",
+    "evidence_url": "https://nvd.nist.gov/vuln/detail/CVE-2026-80230"
+  },
+  {
+    "package_name": "dnsmasq",
+    "ecosystem": "OpenWrt",
+    "cpe23_uri": "cpe:2.3:a:thekelleys:dnsmasq:*:*:*:*:*:*:*:*",
+    "mapping_source": "NVD CPE applicability (curated)",
+    "evidence_url": "https://nvd.nist.gov/vuln/detail/CVE-2023-28450"
+  },
+  {
+    "package_name": "dnsmasq",
+    "ecosystem": "unknown",
+    "cpe23_uri": "cpe:2.3:a:thekelleys:dnsmasq:*:*:*:*:*:*:*:*",
+    "mapping_source": "NVD CPE applicability (curated)",
+    "evidence_url": "https://nvd.nist.gov/vuln/detail/CVE-2023-28450"
+  },
+  {
+    "package_name": "miniupnpd",
+    "ecosystem": "OpenWrt",
+    "cpe23_uri": "cpe:2.3:a:miniupnp_project:miniupnpd:*:*:*:*:*:*:*:*",
+    "mapping_source": "NVD CPE applicability (curated)",
+    "evidence_url": "https://nvd.nist.gov/vuln/detail/CVE-2019-12109"
+  },
+  {
+    "package_name": "miniupnpd",
+    "ecosystem": "unknown",
+    "cpe23_uri": "cpe:2.3:a:miniupnp_project:miniupnpd:*:*:*:*:*:*:*:*",
+    "mapping_source": "NVD CPE applicability (curated)",
+    "evidence_url": "https://nvd.nist.gov/vuln/detail/CVE-2019-12109"
+  },
+  {
+    "package_name": "miniupnpd",
+    "ecosystem": "OpenWrt",
+    "cpe23_uri": "cpe:2.3:a:miniupnp.free:miniupnpd:*:*:*:*:*:*:*:*",
+    "mapping_source": "NVD CPE applicability (curated)",
+    "evidence_url": "https://nvd.nist.gov/vuln/detail/CVE-2019-12110"
+  },
+  {
+    "package_name": "miniupnpd",
+    "ecosystem": "unknown",
+    "cpe23_uri": "cpe:2.3:a:miniupnp.free:miniupnpd:*:*:*:*:*:*:*:*",
+    "mapping_source": "NVD CPE applicability (curated)",
+    "evidence_url": "https://nvd.nist.gov/vuln/detail/CVE-2019-12110"
   }
 ]

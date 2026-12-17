@@ -53,8 +53,10 @@ static void print_usage(const char *prog) {
     printf("  --json-out FILE    Write the complete JSON report to FILE (alias)\n");
     printf("  -h, --help         Show this help\n");
     printf("Environment:\n");
-    printf("  AUTOMATA_CVE_DB  Local SQLite OSV mirror (default: ~/.local/share/automata/vulnerabilities.db)\n");
-    printf("Update mirror: python3 tools/sync_osv_mirror.py\n");
+    printf("  AUTOMATA_CVE_DB  Local SQLite OSV + NVD mirror (default: ~/.local/share/automata/vulnerabilities.db)\n");
+    printf("Update mirrors:\n");
+    printf("  python3 tools/sync_osv_mirror.py\n");
+    printf("  python3 tools/sync_nvd_mirror.py --all-years\n");
 }
 
 

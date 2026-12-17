@@ -17,19 +17,60 @@ void report_print_safe(FILE *f, const char *s) {
     }
 }
 
+static size_t valid_utf8_sequence(const unsigned char *s, size_t remaining) {
+    unsigned char a = s[0], b, c, d;
+    if (a >= 0xC2 && a <= 0xDF) {
+        if (remaining < 2) return 0;
+        b = s[1];
+        return b >= 0x80 && b <= 0xBF ? 2 : 0;
+    }
+    if (a >= 0xE0 && a <= 0xEF) {
+        if (remaining < 3) return 0;
+        b = s[1]; c = s[2];
+        if (c < 0x80 || c > 0xBF) return 0;
+        if (a == 0xE0) return b >= 0xA0 && b <= 0xBF ? 3 : 0;
+        if (a == 0xED) return b >= 0x80 && b <= 0x9F ? 3 : 0;
+        return b >= 0x80 && b <= 0xBF ? 3 : 0;
+    }
+    if (a >= 0xF0 && a <= 0xF4) {
+        if (remaining < 4) return 0;
+        b = s[1]; c = s[2]; d = s[3];
+        if (c < 0x80 || c > 0xBF || d < 0x80 || d > 0xBF) return 0;
+        if (a == 0xF0) return b >= 0x90 && b <= 0xBF ? 4 : 0;
+        if (a == 0xF4) return b >= 0x80 && b <= 0x8F ? 4 : 0;
+        return b >= 0x80 && b <= 0xBF ? 4 : 0;
+    }
+    return 0;
+}
+
 void report_json_string(FILE *f, const char *s) {
     fputc('"', f);
-    for (; s && *s; s++) {
-        unsigned char c = (unsigned char)*s;
+    size_t length = s ? strlen(s) : 0;
+    for (size_t i = 0; i < length;) {
+        unsigned char c = (unsigned char)s[i];
         switch (c) {
-            case '"':  fputs("\\\"", f); break;
-            case '\\': fputs("\\\\", f); break;
-            case '\n': fputs("\\n", f); break;
-            case '\r': fputs("\\r", f); break;
-            case '\t': fputs("\\t", f); break;
+            case '"':  fputs("\\\"", f); i++; break;
+            case '\\': fputs("\\\\", f); i++; break;
+            case '\n': fputs("\\n", f); i++; break;
+            case '\r': fputs("\\r", f); i++; break;
+            case '\t': fputs("\\t", f); i++; break;
             default:
-                if (c < 0x20 || c == 0x7f) fprintf(f, "\\u%04x", c);
-                else fputc(c, f);
+                if (c < 0x20 || c == 0x7f) {
+                    fprintf(f, "\\u%04x", c);
+                    i++;
+                } else if (c < 0x80) {
+                    fputc(c, f);
+                    i++;
+                } else {
+                    size_t n = valid_utf8_sequence((const unsigned char *)s + i, length - i);
+                    if (n) {
+                        fwrite(s + i, 1, n, f);
+                        i += n;
+                    } else {
+                        fputs("\\ufffd", f);
+                        i++;
+                    }
+                }
         }
     }
     fputc('"', f);

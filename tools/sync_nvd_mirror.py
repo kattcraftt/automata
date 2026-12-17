@@ -66,9 +66,13 @@ def flatten_configurations(cve: dict):
         simple = False
         if len(nodes) == 1:
             node = nodes[0]
+            # A flat OR node with one or more CPE matches is safe to evaluate
+            # row-by-row: any one vulnerable match makes the OR expression true.
+            # AND, negated, nested, or constrained CPE trees remain preserved but
+            # are not simplified by this importer.
             simple = (node.get("operator", "OR").upper() == "OR"
                       and not node.get("negate", False)
-                      and len(node.get("cpeMatch", [])) == 1
+                      and len(node.get("cpeMatch", [])) >= 1
                       and not node.get("nodes"))
         def walk(node):
             for match in node.get("cpeMatch", []):

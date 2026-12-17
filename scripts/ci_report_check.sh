@@ -42,7 +42,7 @@ cat "$WORK/t.sqfs" >> "$WORK/fw.bin"
 
 for run in 1 2; do
     rm -rf "$WORK/x" "$WORK/rep$run"
-    AUTOMATA_CVE_DB="$WORK/vulnerabilities.db" "$BIN" scan "$WORK/fw.bin" -r -q -o "$WORK/x" --report-dir "$WORK/rep$run" 2> /dev/null
+    AUTOMATA_CVE_DB="$WORK/vulnerabilities.db" "$BIN" "$WORK/fw.bin" -r -q -o "$WORK/x" --report-dir "$WORK/rep$run"
 done
 
 python3 "$HERE/validate_report.py" "$WORK/rep1/fw.bin.report.json" "$WORK/rep2/fw.bin.report.json"

@@ -5,7 +5,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <ctype.h>
+#include <limits.h>
 #include <unistd.h>
 #include <sys/stat.h>
 
@@ -57,49 +59,171 @@ const char *cve_database_path(void) {
 const char *cve_dataset_version(void) { return dataset_version; }
 size_t cve_dataset_size(void) { return dataset_records; }
 
-/* Conservative token comparison for common dotted upstream versions. It deliberately
- * rejects vendor/build suffixes rather than silently stripping them. Ecosystem-specific
- * comparators will be added as the mirror gains Debian/RPM/Alpine package metadata. */
-static int version_is_supported(const char *v) {
-    if (!v || !*v) return 0;
-    if (strcmp(v, "0") == 0) return 1;
-    if (*v == 'v' || *v == 'V') ++v;
-    unsigned dots = 0, digits_in_segment = 0;
-    for (const unsigned char *p = (const unsigned char *)v; ; ++p) {
-        if (isdigit(*p)) {
-            if (!digits_in_segment && *p == '0' && isdigit(p[1])) return 0;
-            digits_in_segment = 1;
-            continue;
+/* Version comparison helpers.
+ *
+ * OSV SEMVER ranges use SemVer precedence. OpenWrt opkg package versions and
+ * NVD CPE version bounds are not necessarily SemVer (examples include
+ * 1.0.2h, 2.6.36.4 and 1.28.4-2), so they use a conservative natural
+ * comparison of numeric and alphabetic runs. We never strip vendor suffixes.
+ */
+static int parse_semver(const char *input, unsigned long long core[3],
+                        const char **pre, size_t *pre_len) {
+    if (!input || !*input) return 0;
+    const char *p = (*input == 'v' || *input == 'V') ? input + 1 : input;
+    for (int i = 0; i < 3; ++i) {
+        if (!isdigit((unsigned char)*p)) return 0;
+        if (*p == '0' && isdigit((unsigned char)p[1])) return 0;
+        unsigned long long value = 0;
+        while (isdigit((unsigned char)*p)) {
+            unsigned digit = (unsigned)(*p++ - '0');
+            if (value > (ULLONG_MAX - digit) / 10) return 0;
+            value = value * 10 + digit;
         }
-        if (*p == '.' && digits_in_segment) { ++dots; digits_in_segment = 0; continue; }
-        if (*p == '\0') return digits_in_segment && dots == 2;
-        /* Prefixes, prerelease/build labels, distro epochs/revisions and vendor
-         * suffixes require scheme-specific ordering; do not guess. */
-        return 0;
+        core[i] = value;
+        if (i < 2) {
+            if (*p++ != '.') return 0;
+        }
     }
+    *pre = NULL;
+    *pre_len = 0;
+    if (*p == '-') {
+        const char *begin = ++p;
+        if (!*p) return 0;
+        while (*p && *p != '+') {
+            if (!(isalnum((unsigned char)*p) || *p == '.' || *p == '-')) return 0;
+            ++p;
+        }
+        if (p == begin) return 0;
+        *pre = begin;
+        *pre_len = (size_t)(p - begin);
+    }
+    if (*p == '+') {
+        ++p;
+        if (!*p) return 0;
+        while (*p) {
+            if (!(isalnum((unsigned char)*p) || *p == '.' || *p == '-')) return 0;
+            ++p;
+        }
+    }
+    return *p == '\0';
 }
 
-static int version_compare_tokens(const char *a, const char *b) {
-    if (*a == 'v' || *a == 'V') ++a;
-    if (*b == 'v' || *b == 'V') ++b;
-    const char *pa = a, *pb = b;
-    for (;;) {
-        const char *a_start = pa, *b_start = pb;
-        while (isdigit((unsigned char)*pa)) ++pa;
-        while (isdigit((unsigned char)*pb)) ++pb;
-        size_t a_len = (size_t)(pa - a_start), b_len = (size_t)(pb - b_start);
-        if (a_len < b_len) return -1;
-        if (a_len > b_len) return 1;
-        int cmp = a_len ? memcmp(a_start, b_start, a_len) : 0;
-        if (cmp < 0) return -1;
-        if (cmp > 0) return 1;
-        if (*pa == '.' && *pb == '.') { ++pa; ++pb; continue; }
-        if (!*pa && !*pb) return 0;
-        if (!*pa) return -1;
-        if (!*pb) return 1;
-        /* Callers validate the entire value as a numeric SEMVER first. */
+static int compare_numeric_text(const char *a, size_t an, const char *b, size_t bn) {
+    while (an > 1 && *a == '0') { ++a; --an; }
+    while (bn > 1 && *b == '0') { ++b; --bn; }
+    if (an < bn) return -1;
+    if (an > bn) return 1;
+    int c = memcmp(a, b, an);
+    return c < 0 ? -1 : c > 0 ? 1 : 0;
+}
+
+static int is_prerelease_suffix(const char *tail) {
+    static const char *labels[] = {"alpha", "beta", "pre", "preview", "rc", "dev", "snapshot"};
+    for (size_t i = 0; i < sizeof(labels) / sizeof(labels[0]); ++i) {
+        size_t n = strlen(labels[i]);
+        if (strncasecmp(tail, labels[i], n) == 0) return 1;
+    }
+    return 0;
+}
+
+/* Natural ordering for upstream and OpenWrt versions. Numeric runs compare
+ * numerically; alphabetic runs compare case-insensitively. A release suffix
+ * such as OpenSSL's "h" sorts after the unsuffixed release, while known
+ * prerelease labels (alpha, beta, rc, etc.) sort before it. */
+static int version_compare_natural(const char *a, const char *b) {
+    if (!a || !b) return 0;
+    /* OpenWrt/opkg versions may have an epoch before ':'. */
+    const char *ae = strchr(a, ':'), *be = strchr(b, ':');
+    if (ae && be) {
+        int epoch = compare_numeric_text(a, (size_t)(ae - a), b, (size_t)(be - b));
+        if (epoch) return epoch;
+        a = ae + 1; b = be + 1;
+    } else if (ae) {
+        int epoch = compare_numeric_text(a, (size_t)(ae - a), "0", 1);
+        if (epoch) return epoch;
+        a = ae + 1;
+    } else if (be) {
+        int epoch = compare_numeric_text("0", 1, b, (size_t)(be - b));
+        if (epoch) return epoch;
+        b = be + 1;
+    }
+
+    while (*a || *b) {
+        while (*a && !isalnum((unsigned char)*a)) ++a;
+        while (*b && !isalnum((unsigned char)*b)) ++b;
+        if (!*a || !*b) {
+            if (!*a && !*b) return 0;
+            const char *tail = *a ? a : b;
+            int side = *a ? 1 : -1;
+            if (isdigit((unsigned char)*tail)) return side;
+            return is_prerelease_suffix(tail) ? -side : side;
+        }
+        int an = isdigit((unsigned char)*a), bn = isdigit((unsigned char)*b);
+        const char *as = a, *bs = b;
+        while (*a && (isdigit((unsigned char)*a) == an) && isalnum((unsigned char)*a)) ++a;
+        while (*b && (isdigit((unsigned char)*b) == bn) && isalnum((unsigned char)*b)) ++b;
+        size_t al = (size_t)(a - as), bl = (size_t)(b - bs);
+        int cmp = 0;
+        if (an && bn) cmp = compare_numeric_text(as, al, bs, bl);
+        else if (an != bn) cmp = an ? 1 : -1;
+        else {
+            size_t n = al < bl ? al : bl;
+            for (size_t i = 0; i < n; ++i) {
+                int ac = tolower((unsigned char)as[i]);
+                int bc = tolower((unsigned char)bs[i]);
+                if (ac != bc) { cmp = ac < bc ? -1 : 1; break; }
+            }
+            if (!cmp && al != bl) cmp = al < bl ? -1 : 1;
+        }
+        if (cmp) return cmp;
+    }
+    return 0;
+}
+
+static int version_compare_semver(const char *a, const char *b, int *valid) {
+    unsigned long long av[3], bv[3];
+    const char *apre, *bpre;
+    size_t apl, bpl;
+    if (!parse_semver(a, av, &apre, &apl) ||
+        !parse_semver(b, bv, &bpre, &bpl)) {
+        *valid = 0;
         return 0;
     }
+    *valid = 1;
+    for (int i = 0; i < 3; ++i)
+        if (av[i] != bv[i]) return av[i] < bv[i] ? -1 : 1;
+    if (!apre && !bpre) return 0;
+    if (!apre) return 1;
+    if (!bpre) return -1;
+
+    /* SemVer prerelease identifiers: numeric identifiers sort before text. */
+    size_t ai = 0, bi = 0;
+    while (ai < apl || bi < bpl) {
+        size_t ae = ai, be = bi;
+        while (ae < apl && apre[ae] != '.') ++ae;
+        while (be < bpl && bpre[be] != '.') ++be;
+        if (ai >= apl) return -1;
+        if (bi >= bpl) return 1;
+        int ad = 1, bd = 1;
+        for (size_t i = ai; i < ae; ++i) if (!isdigit((unsigned char)apre[i])) ad = 0;
+        for (size_t i = bi; i < be; ++i) if (!isdigit((unsigned char)bpre[i])) bd = 0;
+        int cmp = 0;
+        if (ad && bd) cmp = compare_numeric_text(apre + ai, ae - ai, bpre + bi, be - bi);
+        else if (ad != bd) cmp = ad ? -1 : 1;
+        else {
+            size_t n = (ae-ai) < (be-bi) ? (ae-ai) : (be-bi);
+            for (size_t i = 0; i < n; ++i) {
+                int ac = tolower((unsigned char)apre[ai+i]);
+                int bc = tolower((unsigned char)bpre[bi+i]);
+                if (ac != bc) { cmp = ac < bc ? -1 : 1; break; }
+            }
+            if (!cmp && ae-ai != be-bi) cmp = (ae-ai) < (be-bi) ? -1 : 1;
+        }
+        if (cmp) return cmp;
+        ai = ae + (ae < apl ? 1 : 0);
+        bi = be + (be < bpl ? 1 : 0);
+    }
+    return 0;
 }
 
 static int open_database(sqlite3 **db) {
@@ -145,23 +269,17 @@ static int version_in_nvd_range(const char *version, const char *exact,
                                 const char *start_inc, const char *start_exc,
                                 const char *end_inc, const char *end_exc) {
     if (!version || !*version) return 0;
-    /* Exact CPE versions are opaque identifiers: compare literally, including
-     * vendor suffixes. Only range ordering requires our narrow numeric parser. */
-    if (exact && *exact && strcmp(exact, "*") != 0) return strcmp(version, exact) == 0;
-    if (!version_is_supported(version)) return 0;
+    if (exact && *exact && strcmp(exact, "*") != 0)
+        return strcmp(version, exact) == 0;
     const char *bounds[] = {start_inc, start_exc, end_inc, end_exc};
     int has_bound = 0;
-    for (size_t i = 0; i < 4; ++i) {
-        if (bounds[i] && *bounds[i]) {
-            has_bound = 1;
-            if (!version_is_supported(bounds[i])) return 0;
-        }
-    }
-    if (!has_bound) return exact && strcmp(exact, "*") == 0;
-    if (start_inc && *start_inc && version_compare_tokens(version, start_inc) < 0) return 0;
-    if (start_exc && *start_exc && version_compare_tokens(version, start_exc) <= 0) return 0;
-    if (end_inc && *end_inc && version_compare_tokens(version, end_inc) > 0) return 0;
-    if (end_exc && *end_exc && version_compare_tokens(version, end_exc) >= 0) return 0;
+    for (size_t i = 0; i < 4; ++i)
+        if (bounds[i] && *bounds[i]) has_bound = 1;
+    if (!has_bound) return 0;
+    if (start_inc && *start_inc && version_compare_natural(version, start_inc) < 0) return 0;
+    if (start_exc && *start_exc && version_compare_natural(version, start_exc) <= 0) return 0;
+    if (end_inc && *end_inc && version_compare_natural(version, end_inc) > 0) return 0;
+    if (end_exc && *end_exc && version_compare_natural(version, end_exc) >= 0) return 0;
     return 1;
 }
 
@@ -191,8 +309,7 @@ int cve_check(const component_t *components, size_t num_components,
         osv_available = 1;
         for (size_t i = 0; i < num_components && count < max; ++i) {
             const component_t *comp = &components[i];
-            if (!comp->name[0] || !comp->version[0] || !comp->ecosystem[0] ||
-                strcmp(comp->ecosystem, "unknown") == 0) continue;
+            if (!comp->name[0] || !comp->version[0] || !comp->ecosystem[0]) continue;
             sqlite3_reset(query); sqlite3_clear_bindings(query);
             sqlite3_bind_text(query, 1, comp->name, -1, SQLITE_TRANSIENT);
             sqlite3_bind_text(query, 2, comp->ecosystem, -1, SQLITE_TRANSIENT);
@@ -202,18 +319,33 @@ int cve_check(const component_t *components, size_t num_components,
                 const char *fixed = (const char *)sqlite3_column_text(query, 6);
                 const char *last = (const char *)sqlite3_column_text(query, 7);
                 const char *range_type = (const char *)sqlite3_column_text(query, 8);
-                int supported = version_is_supported(comp->version) &&
-                    (!introduced || !*introduced || version_is_supported(introduced)) &&
-                    (!fixed || !*fixed || version_is_supported(fixed)) &&
-                    (!last || !*last || version_is_supported(last));
                 const char *exact = (const char *)sqlite3_column_text(query, 9);
                 int matched = exact && *exact && strcmp(comp->version, exact) == 0;
-                if (!matched && supported && range_type && strcmp(range_type, "SEMVER") == 0) {
-                    int above_intro = !introduced || !*introduced || strcmp(introduced, "0") == 0 ||
-                                      version_compare_tokens(comp->version, introduced) >= 0;
-                    int below_fixed = !fixed || !*fixed || version_compare_tokens(comp->version, fixed) < 0;
-                    int at_or_below_last = !last || !*last || version_compare_tokens(comp->version, last) <= 0;
-                    matched = above_intro && below_fixed && at_or_below_last;
+                if (!matched && range_type &&
+                    (strcmp(range_type, "SEMVER") == 0 ||
+                     (strcmp(range_type, "ECOSYSTEM") == 0 &&
+                      strcasecmp(comp->ecosystem, "OpenWrt") == 0))) {
+                    int valid = 1;
+                    int (*compare)(const char *, const char *, int *) = NULL;
+                    if (strcmp(range_type, "SEMVER") == 0)
+                        compare = version_compare_semver;
+                    int above_intro = 1, below_fixed = 1, at_or_below_last = 1;
+                    if (introduced && *introduced && strcmp(introduced, "0") != 0) {
+                        int cmp = compare ? compare(comp->version, introduced, &valid)
+                                          : version_compare_natural(comp->version, introduced);
+                        above_intro = valid && cmp >= 0;
+                    }
+                    if (fixed && *fixed) {
+                        int cmp = compare ? compare(comp->version, fixed, &valid)
+                                          : version_compare_natural(comp->version, fixed);
+                        below_fixed = valid && cmp < 0;
+                    }
+                    if (last && *last) {
+                        int cmp = compare ? compare(comp->version, last, &valid)
+                                          : version_compare_natural(comp->version, last);
+                        at_or_below_last = valid && cmp <= 0;
+                    }
+                    matched = valid && above_intro && below_fixed && at_or_below_last;
                 }
                 if (!matched) continue;
                 const char *id = (const char *)sqlite3_column_text(query, 0);
@@ -253,8 +385,7 @@ int cve_check(const component_t *components, size_t num_components,
         nvd_available = 1;
         for (size_t i = 0; i < num_components && count < max; ++i) {
             const component_t *comp = &components[i];
-            if (!comp->name[0] || !comp->version[0] || !comp->ecosystem[0] ||
-                strcmp(comp->ecosystem, "unknown") == 0) continue;
+            if (!comp->name[0] || !comp->version[0] || !comp->ecosystem[0]) continue;
             sqlite3_reset(query); sqlite3_clear_bindings(query);
             sqlite3_bind_text(query, 1, comp->name, -1, SQLITE_TRANSIENT);
             sqlite3_bind_text(query, 2, comp->ecosystem, -1, SQLITE_TRANSIENT);

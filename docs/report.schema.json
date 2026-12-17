@@ -2,11 +2,11 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://github.com/automata/report.schema.json",
   "title": "automata analysis report",
-  "description": "JSON report written by `automata scan -j` and `--json-out`. schema_version changes only when fields are removed or change meaning.",
+  "description": "JSON report written by `automata <firmware> [options]` and `--json-out`. schema_version changes only when fields are removed or change meaning.",
   "type": "object",
   "required": ["schema_version", "engine", "dataset", "input", "run", "image_headers", "signatures", "extraction", "elfs", "secrets", "components", "cves", "findings", "summary", "limitations"],
   "properties": {
-    "schema_version": { "const": "1.0" },
+    "schema_version": { "const": "1.2" },
     "engine": { "type": "object", "required": ["name", "version"], "properties": { "name": { "type": "string" }, "version": { "type": "string" } } },
     "dataset": { "type": "object", "required": ["name", "records"], "properties": { "name": { "type": "string" }, "records": { "type": "integer", "minimum": 0 } } },
     "input": {
@@ -74,7 +74,7 @@
         }
       }
     },
-    "components": { "type": "array", "items": { "type": "object", "required": ["name", "version", "source", "location"] } },
+    "components": { "type": "array", "items": { "type": "object", "required": ["name", "version", "source", "ecosystem", "location"] } },
     "cves": {
       "type": "array",
       "items": {
@@ -82,7 +82,8 @@
         "required": ["cve_id", "severity", "component", "matched_version", "matched_source", "match", "patch_status", "description", "condition"],
         "properties": {
           "cve_id": { "type": "string", "pattern": "^CVE-[0-9]{4}-[0-9]{4,}$" },
-          "match": { "enum": ["MATCHED", "CONDITIONAL_MATCH", "POSSIBLE_MATCH"] },
+          "match": { "enum": ["VERSION_RANGE_MATCH", "NVD_CPE_RANGE_MATCH", "NVD_CPE_EXACT_MATCH", "CONDITIONAL_MATCH", "POSSIBLE_MATCH"] },
+          "severity": { "enum": ["unknown", "info", "low", "medium", "high", "critical"] },
           "patch_status": { "const": "unknown" }
         }
       }

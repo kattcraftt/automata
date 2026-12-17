@@ -26,4 +26,4 @@ jobs:
       run: ctest --test-dir build --output-on-failure
 
     - name: Validate end-to-end reports
-      run: scripts/ci_report_check.sh build/engine/automata
+      run: sh scripts/ci_report_check.sh build/engine/automata

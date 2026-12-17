@@ -20,10 +20,12 @@ class NvdMirrorTests(unittest.TestCase):
             "configurations": configurations}}
 
     def test_imports_simple_cpe_and_preserves_complex_boolean_tree(self):
-        simple = {"nodes": [{"operator": "OR", "negate": False, "cpeMatch": [{
-            "vulnerable": True, "criteria": "cpe:2.3:o:linux:linux_kernel:*:*:*:*:*:*:*:*",
-            "versionStartIncluding": "1.0.0", "versionEndExcluding": "2.0.0",
-            "matchCriteriaId": "fixture-uuid"}]}]}
+        simple = {"nodes": [{"operator": "OR", "negate": False, "cpeMatch": [
+            {"vulnerable": True, "criteria": "cpe:2.3:o:linux:linux_kernel:*:*:*:*:*:*:*:*",
+             "versionStartIncluding": "1.0.0", "versionEndExcluding": "2.0.0",
+             "matchCriteriaId": "fixture-uuid"},
+            {"vulnerable": True, "criteria": "cpe:2.3:o:linux:linux_kernel:2.1:*:*:*:*:*:*:*",
+             "matchCriteriaId": "fixture-exact-uuid"}]}]}
         complex_cfg = {"nodes": [{"operator": "AND", "negate": False, "cpeMatch": [
             {"vulnerable": True, "criteria": "cpe:2.3:a:vendor:product:*:*:*:*:*:*:*:*"},
             {"vulnerable": False, "criteria": "cpe:2.3:o:vendor:os:*:*:*:*:*:*:*:*"}]}]}
@@ -47,7 +49,7 @@ class NvdMirrorTests(unittest.TestCase):
                 self.assertEqual(db.execute("SELECT count(*) FROM nvd_advisories").fetchone()[0], 3)
                 simple_rows = db.execute("SELECT simple_applicability FROM nvd_cpe_matches WHERE cve_id='CVE-2025-1001'").fetchall()
                 complex_rows = db.execute("SELECT simple_applicability FROM nvd_cpe_matches WHERE cve_id='CVE-2025-1002'").fetchall()
-                self.assertEqual(simple_rows, [(1,)])
+                self.assertEqual(simple_rows, [(1,), (1,)])
                 self.assertEqual(complex_rows, [(0,), (0,)])
                 constrained = db.execute("SELECT simple_applicability FROM nvd_cpe_matches WHERE cve_id='CVE-2025-1003'").fetchall()
                 self.assertEqual(constrained, [(0,)])

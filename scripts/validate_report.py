@@ -33,11 +33,16 @@ def consistency(d):
         errs.append("summary.findings.total does not match findings[]")
     if s["cves"]["total"] != len(d["cves"]):
         errs.append("summary.cves.total does not match cves[]")
-    range_matches = sum(1 for c in d["cves"] if c["match"] == "VERSION_RANGE_MATCH")
-    if s["cves"].get("version_range_matches") != range_matches:
-        errs.append("summary.cves.version_range_matches does not match VERSION_RANGE_MATCH entries")
-    if s["cves"].get("matched") != range_matches:
-        errs.append("summary.cves.matched compatibility count does not match version-range entries")
+    matched_states = {"VERSION_RANGE_MATCH", "NVD_CPE_RANGE_MATCH", "NVD_CPE_EXACT_MATCH"}
+    matched = sum(1 for c in d["cves"] if c["match"] in matched_states)
+    conditional = sum(1 for c in d["cves"] if c["match"] == "CONDITIONAL_MATCH")
+    possible = sum(1 for c in d["cves"] if c["match"] == "POSSIBLE_MATCH")
+    if s["cves"].get("matched_candidates") != matched:
+        errs.append("summary.cves.matched_candidates does not match matched CVE entries")
+    if s["cves"].get("conditional") != conditional:
+        errs.append("summary.cves.conditional does not match CONDITIONAL_MATCH entries")
+    if s["cves"].get("possible") != possible:
+        errs.append("summary.cves.possible does not match POSSIBLE_MATCH entries")
     if s["elfs"]["total"] != len(d["elfs"]):
         errs.append("summary.elfs.total does not match elfs[]")
     if s["components"] != len(d["components"]):
